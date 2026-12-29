@@ -6,6 +6,7 @@
   const bridge = window.TvBridge;
   let video = null, start = Number(config.start) || 0, drift = 0, sampled = 0, separateAudio = false, codec = '';
   let levels = [], subsList = [], pendingSubs = [];
+  let fps = 0, fpsStart = null, fpsRef = null, fpsTimer = 0;
 
   // The app's subtitle size and box, applied to the page's own cues. CSS, so it changes without a reload.
   const applyStyle = (size, box) => {
@@ -54,8 +55,15 @@
       return { length: r.length, start: (i) => at(r.start(i)), end: (i) => r.end(i) + by(b) };
     });
     SourceBuffer.prototype.remove = function (from, to) {
-      const f = Math.max(0, from - by(this));
-      return remove.call(this, f, by(this) ? Math.max(f + 0.001, to - by(this)) : to);
+      // Keep the last 30 s of sound and picture in memory, so a short jump back plays from the buffer.
+      if (video && Number.isFinite(video.currentTime)) {
+        const keep = video.currentTime - 30;
+        if (to <= keep) return;
+        if (from < keep) from = keep;
+        if (to <= from + 0.05) return;
+      }
+      const shift = by(this), f = Math.max(0, from - shift);
+      return remove.call(this, f, shift ? Math.max(f + 0.001, to - shift) : to);
     };
     MediaSource.prototype.addSourceBuffer = function (type) {
       const b = add.call(this, type);
@@ -135,6 +143,36 @@
   const json = Response.prototype.json;
   Response.prototype.json = function () { return json.call(this).then((v) => { maybeSubs(v); return v; }); };
 
+  // Measure the film's real frame rate from presented frames and media time, so seeks and stalls can't skew it.
+  const sampleFps = () => {
+    clearTimeout(fpsTimer);
+    if (!video) return;
+    if (video.requestVideoFrameCallback) {
+      video.requestVideoFrameCallback((now, f) => {
+        if (video.seeking) fpsStart = null;
+        else if (!fpsStart) fpsStart = { t: f.mediaTime, n: f.presentedFrames };
+        else if (f.mediaTime - fpsStart.t >= 1) {
+          const rate = (f.presentedFrames - fpsStart.n) / (f.mediaTime - fpsStart.t);
+          if (rate > 10 && rate < 70) fps = rate;
+          fpsStart = { t: f.mediaTime, n: f.presentedFrames };
+        }
+        fpsTimer = setTimeout(sampleFps, 800);
+      });
+    } else {
+      // Older WebView: count frames against playback time.
+      const q = video.getVideoPlaybackQuality();
+      if (!video.paused && !video.seeking) {
+        if (!fpsRef || video.currentTime < fpsRef.pos) fpsRef = { pos: video.currentTime, frames: q.totalVideoFrames };
+        else if (video.currentTime - fpsRef.pos >= 2) {
+          const rate = (q.totalVideoFrames - fpsRef.frames) / (video.currentTime - fpsRef.pos);
+          if (rate > 10 && rate < 70) fps = rate;
+          fpsRef = { pos: video.currentTime, frames: q.totalVideoFrames };
+        }
+      }
+      fpsTimer = setTimeout(sampleFps, 500);
+    }
+  };
+
   const report = () => {
     const q = video.getVideoPlaybackQuality(), b = video.buffered;
     let end = 0;
@@ -144,7 +182,8 @@
       paused: video.paused, ended: video.ended, waiting: !video.paused && video.readyState < 3,
       w: video.videoWidth, h: video.videoHeight, speed: video.playbackRate, error: video.error ? video.error.code : 0,
       subs: [...video.textTracks].map((t) => ({ label: t.label, lang: t.language, on: t.mode === 'showing' })),
-      levels, full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, drift: Math.round(drift * 1000), separateAudio, codec,
+      levels, full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, fps: Math.round(fps * 1000) / 1000,
+      drift: Math.round(drift * 1000), separateAudio, codec,
     }));
   };
 
@@ -163,9 +202,11 @@
       if (subsList.length) addSubs(subsList); else if (pendingSubs.length) { addSubs(pendingSubs); pendingSubs = []; }
       if (start > 0) video.currentTime = start;
       video.play().catch(() => {});
+      sampleFps();
     }
     if (e.target !== video) return;
     if (video.controls) video.controls = false;
+    if (e.type === 'seeking' || e.type === 'seeked') fpsStart = null;
     sample();
     report();
   };

@@ -8,7 +8,11 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
+import android.view.ViewGroup
 import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -32,6 +36,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     private var last = JSONObject()
     private var styleSize = subtitleSize
     private var styleBox = subtitleBox
+    private var rate = 0f
     private val noVideo = Runnable { onProblem(Source.Problem("No video found on the page", "The page didn't report a video it can play.")) }
 
     init {
@@ -60,7 +65,10 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
         // Fullscreen only hides the rest of the page. On most TVs WebView still draws video at the app's resolution, not on a 4K layer.
         // A Bravia VH21 still plays 4K H.264 at 24 fps without drops this way, with WebView's flags left on their defaults.
         web.webChromeClient = object : WebChromeClient() {
-            override fun onShowCustomView(v: View, done: CustomViewCallback) { full = v; addView(v, LayoutParams(-1, -1)); web.visibility = INVISIBLE }
+            override fun onShowCustomView(v: View, done: CustomViewCallback) {
+                full = v; addView(v, LayoutParams(-1, -1)); web.visibility = INVISIBLE
+                hookSurfaces(v)
+            }
             override fun onHideCustomView() { full?.let(::removeView); full = null; web.visibility = VISIBLE }
         }
 
@@ -96,10 +104,11 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             logged = now
             // Frames since the last line: 240 in 10 s is a 24 fps film, 600 a 60 fps one.
             fun since(k: String) = m.optInt(k) - last.optInt(k)
+            val fps = m.optDouble("fps", 0.0)
             val memory = ActivityManager.MemoryInfo().also(context.getSystemService(ActivityManager::class.java)::getMemoryInfo)
             val screen = display?.mode
             val showing = m.optJSONArray("subs")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optBoolean("on") }.joinToString { it.optString("label") } }.orEmpty()
-            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
+            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
                 "free=${memory.availMem shr 20}/${memory.totalMem shr 20}MB${if (memory.lowMemory) " LOW" else ""} page=${web.width}x${web.height} screen=${screen?.physicalWidth}x${screen?.physicalHeight}@${screen?.refreshRate}")
             last = m
         }
@@ -115,6 +124,27 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     }
 
     private fun fail(p: Source.Problem) { removeCallbacks(noVideo); onProblem(p) }
+
+    /** Same frame-rate hint as the TV's own player, applied to the fullscreen video surface the page creates. */
+    fun setFrameRate(fps: Float) { rate = fps; applyRate(full) }
+
+    private fun hookSurfaces(v: View) {
+        if (v is SurfaceView) v.holder.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(h: SurfaceHolder) = applyRate(full)
+            override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = applyRate(full)
+            override fun surfaceDestroyed(h: SurfaceHolder) {}
+        })
+        if (v is ViewGroup) for (i in 0 until v.childCount) hookSurfaces(v.getChildAt(i))
+    }
+
+    private fun applyRate(v: View?) {
+        if (Build.VERSION.SDK_INT < 30 || rate <= 0f || v == null) return
+        if (v is SurfaceView) {
+            val s = v.holder.surface
+            if (s.isValid) try { s.setFrameRate(rate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE) } catch (e: Exception) { Log.w(TAG, "setFrameRate($rate): ${e.message}") }
+        }
+        if (v is ViewGroup) for (i in 0 until v.childCount) applyRate(v.getChildAt(i))
+    }
 
     fun send(cmd: String, to: Number = 0) { page?.postMessage(JSONObject().put("cmd", cmd).put("to", to).toString()) }
     /** Subtitle size and box are CSS on the page's own cues, so they change without reloading the film. */

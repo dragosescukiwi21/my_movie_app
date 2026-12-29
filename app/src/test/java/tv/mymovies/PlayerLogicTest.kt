@@ -29,6 +29,7 @@ class PlayerLogicTest {
         assertEquals(23.976f, PlayerLogic.standardRate(23.976f))
         assertEquals(23.976f, PlayerLogic.standardRate(23.8f))
         assertEquals(24f, PlayerLogic.standardRate(24.2f))
+        assertEquals(23.976f, PlayerLogic.standardRate(22.8f))
         assertEquals(29.97f, PlayerLogic.standardRate(29.97f))
         assertEquals(30f, PlayerLogic.standardRate(30f))
         assertEquals(59.94f, PlayerLogic.standardRate(59.94f))

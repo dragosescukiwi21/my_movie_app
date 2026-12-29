@@ -125,6 +125,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     private fun openPage(url: String) {
         root.removeView(view)
         val gen = ++generation
+        frameRate = 0f
         web = WebFilm(this, url, resumeAt, store.audioSyncMs, 0, store.webQuality, store.subtitleSize, store.subtitleBox,
             { s -> if (gen == generation) onPage(s) }) { p -> if (gen == generation) { save(); model.started = false; model.problem = p } }
             .also { root.addView(it, 0) }
@@ -146,6 +147,8 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         if (finished) return
         val subsChanged = "${s.optJSONArray("subs")}" != "${page.optJSONArray("subs")}"
         page = s
+        val fps = s.optDouble("fps", 0.0)
+        if (fps >= 5.0) noteFrameRate(fps.toFloat())
         model.position = s.optDouble("pos", 0.0)
         model.duration = s.optDouble("dur", 0.0)
         model.buffered = s.optDouble("buf", 0.0)
@@ -358,7 +361,9 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     /** The same hint ExoPlayer uses for frame pacing; harmless when the panel can't change rate. */
     @SuppressLint("NewApi")
     private fun applySurfaceRate() {
-        if (Build.VERSION.SDK_INT < 30 || frameRate <= 0f) return
+        if (frameRate <= 0f) return
+        web?.let { it.setFrameRate(frameRate); return }
+        if (Build.VERSION.SDK_INT < 30) return
         val surface = (view.videoSurfaceView as? SurfaceView)?.holder?.surface ?: return
         if (!surface.isValid) return
         try {

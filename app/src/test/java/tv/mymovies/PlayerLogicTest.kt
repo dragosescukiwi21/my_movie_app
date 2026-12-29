@@ -25,6 +25,17 @@ class PlayerLogicTest {
         assertEquals("Track 1", PlayerLogic.track("", "und", "Track 1"))
     }
 
+    @Test fun snapsFrameRates() {
+        assertEquals(23.976f, PlayerLogic.standardRate(23.976f))
+        assertEquals(23.976f, PlayerLogic.standardRate(23.8f))
+        assertEquals(24f, PlayerLogic.standardRate(24.2f))
+        assertEquals(29.97f, PlayerLogic.standardRate(29.97f))
+        assertEquals(30f, PlayerLogic.standardRate(30f))
+        assertEquals(59.94f, PlayerLogic.standardRate(59.94f))
+        assertEquals(60f, PlayerLogic.standardRate(60.1f))
+        assertEquals(0f, PlayerLogic.standardRate(0f))
+    }
+
     @Test fun skipGrowsWhileHeld() {
         assertEquals(listOf(10, 30, 60), listOf(0, 10, 40).map(PlayerLogic::skipStep))
     }

@@ -1,11 +1,19 @@
 package tv.mymovies
 
 import android.annotation.SuppressLint
+import android.app.ActivityManager
 import android.content.Context
 import android.content.Intent
 import android.graphics.Color
+import android.os.Build
 import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.view.Display
 import android.view.KeyEvent
+import android.view.Surface
+import android.view.SurfaceHolder
+import android.view.SurfaceView
 import android.view.View
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -34,6 +42,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.math.abs
 
 /** Plays the film with the TV's own player, or on the server's page when that is what it sends. */
 @OptIn(UnstableApi::class)
@@ -49,6 +58,13 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     private var resumeAt = 0.0
     /** Bumped for each page, so a late message from a page that was replaced can't change the new one. */
     private var generation = 0
+    /** Video frame rate, used to ask the screen to match it and for the live stats. */
+    private var frameRate = 0f
+    private var statsAt = 0L
+    private var statRendered = 0
+    private var statDropped = 0
+    private var playedMs = 0L
+    private var lastTick = 0L
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -61,12 +77,20 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         player = ExoPlayer.Builder(this, DefaultRenderersFactory(this).setEnableDecoderFallback(true))
             .setMediaSourceFactory(DefaultMediaSourceFactory(http))
             // Start after one second of video, then keep up to a minute ready against network dips.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 60_000, 1_000, 3_000).build())
+            // Keep 30 s behind in memory, so a short jump back plays again without reloading it.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 60_000, 1_000, 3_000).setBackBuffer(30_000, true).build())
+            // Let the screen match the film's frame rate where the TV offers a matching mode.
+            .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
             .build()
         player.addListener(this)
 
         view = PlayerView(this).apply { useController = false; setShutterBackgroundColor(Color.BLACK); player = this@PlayerActivity.player }
+        (view.videoSurfaceView as? SurfaceView)?.holder?.addCallback(object : SurfaceHolder.Callback {
+            override fun surfaceCreated(h: SurfaceHolder) = applySurfaceRate()
+            override fun surfaceChanged(h: SurfaceHolder, format: Int, width: Int, height: Int) = applySurfaceRate()
+            override fun surfaceDestroyed(h: SurfaceHolder) {}
+        })
         styleSubtitles()
         root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -85,6 +109,12 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         is Source.Problem -> model.problem = source
         is Source.Web -> openPage(source.url)
         is Source.Video -> {
+            val now = SystemClock.elapsedRealtime()
+            statsAt = now; lastTick = now; playedMs = 0
+            val c = player.videoDecoderCounters
+            statRendered = c?.renderedOutputBufferCount ?: 0
+            statDropped = c?.droppedBufferCount ?: 0
+            Log.i(TAG, "Display modes: ${activeDisplay()?.supportedModes?.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${it.refreshRate}" }}")
             val type = when (source.kind) { Source.Kind.HLS -> MimeTypes.APPLICATION_M3U8; Source.Kind.DASH -> MimeTypes.APPLICATION_MPD; Source.Kind.FILE -> null }
             player.setMediaItem(MediaItem.Builder().setUri(source.url).setMimeType(type).build(), (intent.getDoubleExtra("start", 0.0) * 1000).toLong())
             player.playWhenReady = true
@@ -131,10 +161,21 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         var ticks = 0
         while (true) {
             delay(250)
+            val now = SystemClock.elapsedRealtime()
+            val dt = (now - lastTick).coerceIn(0, 1_000)
+            lastTick = now
+            if (web == null && model.started && model.playing && !model.buffering) playedMs += dt
             if (!model.started) continue
             if (web == null) {
                 model.position = player.currentPosition / 1000.0
                 model.buffered = player.bufferedPosition / 1000.0
+                if (now - statsAt >= 10_000) logStats(now)
+                // Some files don't declare a frame rate; measure it from the rendered frames.
+                if (frameRate <= 0f && playedMs >= 3_000) {
+                    val rendered = player.videoDecoderCounters?.renderedOutputBufferCount ?: 0
+                    val measured = rendered * 1000f / playedMs
+                    if (measured > 5f) noteFrameRate(measured)
+                }
             }
             if (++ticks % 40 == 0 && model.playing) save()
         }
@@ -152,7 +193,16 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         model.duration = player.duration.let { if (it == C.TIME_UNSET) 0.0 else it / 1000.0 }
     }
 
-    override fun onTracksChanged(tracks: Tracks) { model.tracks++ }
+    override fun onTracksChanged(tracks: Tracks) {
+        model.tracks++
+        for (g in tracks.groups) {
+            if (g.type != C.TRACK_TYPE_VIDEO) continue
+            for (i in 0 until g.length) {
+                val f = g.getTrackFormat(i)
+                if (f.frameRate > 0f && (g.length == 1 || g.isTrackSelected(i))) { noteFrameRate(f.frameRate); return }
+            }
+        }
+    }
 
     override fun onPlaybackStateChanged(state: Int) {
         if (state == Player.STATE_ENDED) ended()
@@ -270,6 +320,78 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         model.tracks++
     }
 
+    // Live stats for the TV's own player, in the same shape as WebFilm's (adb logcat -s Player).
+
+    private fun activeDisplay(): Display? =
+        if (Build.VERSION.SDK_INT >= 30) display else @Suppress("DEPRECATION") windowManager.defaultDisplay
+
+    private fun noteFrameRate(raw: Float) {
+        val rate = PlayerLogic.standardRate(raw)
+        if (rate <= 0f || abs(rate - frameRate) < 0.05f) return
+        frameRate = rate
+        val d = activeDisplay()
+        Log.i(TAG, "Video frame rate ${"%.3f".format(java.util.Locale.US, raw)} fps, screen modes ${d?.supportedModes?.joinToString { "${it.physicalWidth}x${it.physicalHeight}@${it.refreshRate}" }}")
+        matchScreenRate(rate)
+        applySurfaceRate()
+    }
+
+    /** Picks a screen mode with the film's refresh rate when the TV exposes one. */
+    private fun matchScreenRate(rate: Float) {
+        val d = activeDisplay() ?: return
+        val modes = d.supportedModes
+        val matching = modes.filter { abs(it.refreshRate - rate) <= 0.6f }
+        if (matching.isEmpty()) {
+            Log.i(TAG, "No ${rate} Hz mode (offers ${modes.map { it.refreshRate }.distinct().joinToString()}), keeping screen as is")
+            return
+        }
+        val current = d.mode
+        val pick = matching.sortedWith(
+            compareByDescending<Display.Mode> { it.physicalWidth == current.physicalWidth && it.physicalHeight == current.physicalHeight }
+                .thenByDescending { it.physicalWidth.toLong() * it.physicalHeight }
+                .thenBy { abs(it.refreshRate - rate) }
+        ).first()
+        if (window.attributes.preferredDisplayModeId == pick.modeId) return
+        window.attributes = window.attributes.apply { preferredDisplayModeId = pick.modeId }
+        Log.i(TAG, "Screen mode -> ${pick.physicalWidth}x${pick.physicalHeight}@${pick.refreshRate} Hz for ${rate} fps")
+    }
+
+    /** The same hint ExoPlayer uses for frame pacing; harmless when the panel can't change rate. */
+    @SuppressLint("NewApi")
+    private fun applySurfaceRate() {
+        if (Build.VERSION.SDK_INT < 30 || frameRate <= 0f) return
+        val surface = (view.videoSurfaceView as? SurfaceView)?.holder?.surface ?: return
+        if (!surface.isValid) return
+        try {
+            surface.setFrameRate(frameRate, Surface.FRAME_RATE_COMPATIBILITY_FIXED_SOURCE)
+        } catch (e: Exception) {
+            Log.w(TAG, "setFrameRate($frameRate) failed: ${e.message}")
+        }
+    }
+
+    private fun logStats(now: Long) {
+        val c = player.videoDecoderCounters
+        val rendered = c?.renderedOutputBufferCount ?: 0
+        val droppedCount = c?.droppedBufferCount ?: 0
+        // The counts start again if the decoder is recreated; count only what happened since last time.
+        val dRendered = if (rendered >= statRendered) rendered - statRendered else rendered
+        val dDropped = if (droppedCount >= statDropped) droppedCount - statDropped else droppedCount
+        val f = player.videoFormat
+        val declared = f?.frameRate ?: 0f
+        val fps = if (dRendered > 0 && playedMs > 0) dRendered * 1000f / playedMs else declared
+        val w = f?.width?.takeIf { it > 0 } ?: player.videoSize.width
+        val h = f?.height?.takeIf { it > 0 } ?: player.videoSize.height
+        val codec = f?.codecs ?: f?.sampleMimeType.orEmpty()
+        val ahead = (player.bufferedPosition - player.currentPosition).coerceAtLeast(0) / 1000
+        val showing = tracks(C.TRACK_TYPE_TEXT).filter { (g, i) -> g.isTrackSelected(i) }
+            .map { (g, i) -> g.getTrackFormat(i).let { PlayerLogic.track(it.label, it.language, "Track ${i + 1}") } }
+            .distinct().joinToString()
+        val memory = ActivityManager.MemoryInfo().also(getSystemService(ActivityManager::class.java)::getMemoryInfo)
+        val screen = activeDisplay()?.mode
+        Log.i(TAG, "${w}x${h} fullscreen=true $codec fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=$dDropped/$dRendered separateAudio=false showing=$showing ahead=${ahead}s " +
+            "free=${memory.availMem shr 20}/${memory.totalMem shr 20}MB${if (memory.lowMemory) " LOW" else ""} page=${root.width}x${root.height} screen=${screen?.physicalWidth}x${screen?.physicalHeight}@${screen?.refreshRate}")
+        statsAt = now; statRendered = rendered; statDropped = droppedCount; playedMs = 0
+    }
+
     // Public Android API; lint flags it only because androidx re-declares it.
     @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
@@ -285,6 +407,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     override fun onDestroy() { web?.release(); player.release(); super.onDestroy() }
 
     companion object {
+        private const val TAG = "Player"
         private val SPEEDS = listOf(.75f, 1f, 1.25f, 1.5f, 2f)
 
         fun intent(from: Context, movie: Movie, start: Double): Intent = Intent(from, PlayerActivity::class.java)

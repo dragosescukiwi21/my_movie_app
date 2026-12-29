@@ -38,6 +38,15 @@ object PlayerLogic {
 
     fun channels(count: Int): String = when (count) { 6 -> " 5.1"; 8 -> " 7.1"; else -> "" }
 
+    /** Snaps a declared or measured frame rate to the nearest standard one (23.976, 24, 25, 30, 50, 60). */
+    fun standardRate(fps: Float): Float = when {
+        fps < 5f -> 0f
+        else -> listOf(23.976f, 24f, 25f, 29.97f, 30f, 48f, 50f, 59.94f, 60f)
+            .map { it to kotlin.math.abs(it - fps) }
+            .filter { it.second <= 1f }
+            .minByOrNull { it.second }?.first ?: fps
+    }
+
     /** Holding the button makes each step larger. */
     fun skipStep(repeatCount: Int): Int = when {
         repeatCount < 8 -> 10

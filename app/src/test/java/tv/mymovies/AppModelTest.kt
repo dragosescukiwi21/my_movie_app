@@ -23,14 +23,44 @@ class AppModelTest {
 
     @Test fun focusMovesAndHeroFollows() = runTest {
         val a = app()
-        assertEquals("Furiosa: A Mad Max Saga", a.hero!!.title)
-        a.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
-        assertEquals("Oppenheimer", a.hero!!.title)
+        assertTrue(a.showcase); assertEquals("Furiosa: A Mad Max Saga", a.hero!!.title)
+        a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+        assertFalse(a.showcase); assertEquals("Oppenheimer", a.hero!!.title)
         a.press(KEYCODE_DPAD_DOWN); assertEquals("Spirited Away", a.hero!!.title)
         a.press(KEYCODE_DPAD_UP); assertEquals("Oppenheimer", a.hero!!.title)
-        a.press(KEYCODE_DPAD_UP); assertEquals(0, a.spot.line); assertEquals("Oppenheimer", a.hero!!.title)
+        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_UP); assertEquals(0, a.spot.line); assertTrue(a.showcase)
         repeat(30) { a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT) }
-        assertEquals(3, a.spot.line); assertEquals(3, a.spot.col)
+        assertEquals(4, a.spot.line); assertEquals(3, a.spot.col)
+    }
+
+    @Test fun showcaseRollsAndFollowsTheRemote() = runTest {
+        val a = app()
+        a.nextSlide(); assertEquals(1, a.slide); assertEquals(1, a.spot.col)
+        a.press(KEYCODE_DPAD_RIGHT); assertEquals(2, a.slide)
+        a.press(KEYCODE_DPAD_UP); a.nextSlide(); assertEquals(3, a.slide); assertEquals(0, a.spot.col)
+        a.press(KEYCODE_DPAD_DOWN); assertEquals(3, a.spot.col)
+        a.nextSlide(); a.nextSlide(); assertEquals(0, a.slide)
+        a.press(KEYCODE_DPAD_DOWN); a.nextSlide(); assertEquals(0, a.slide)
+        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_CENTER); assertEquals(FILMS[0], (a.spot.screen as Screen.Detail).movie)
+    }
+
+    @Test fun rowsAppearingAboveKeepTheViewersPlace() = runTest {
+        val a = app()
+        a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER); advanceUntilIdle()
+        // The player saves through a store of its own.
+        Store(RuntimeEnvironment.getApplication()).saveProgress(FILMS[1], 600.0, 9000.0); a.resumed(); advanceUntilIdle()
+        a.press(KEYCODE_BACK); advanceUntilIdle()
+        assertEquals(listOf("Continue watching", "Popular this week", "Because you watched Dune: Part Two", "Top rated", "Comedy"), a.rows.map { it.name })
+        assertEquals("Parasite", a.hero!!.title)
+    }
+
+    @Test fun backLineLeavesTheFilm() = runTest {
+        val a = app()
+        a.press(KEYCODE_DPAD_CENTER); advanceUntilIdle()
+        assertEquals("Home", a.backName)
+        a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER); assertEquals("Back", a.backName)
+        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_CENTER); assertTrue(a.spot.screen is Screen.Detail); assertEquals(2, a.spot.line)
+        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_UP, KEYCODE_DPAD_CENTER); assertEquals(Screen.Home, a.spot.screen)
     }
 
     @Test fun opensPlaysAndReturnsToTheSameCard() = runTest {
@@ -62,16 +92,44 @@ class AppModelTest {
         assertTrue(a.rows.isEmpty()); assertEquals(0, a.spot.line)
     }
 
+    private fun TestScope.search(a: AppModel) { a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER); advanceUntilIdle() }
+
     @Test fun searchTypesAndOpensResult() = runTest {
-        val a = app()
-        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER)
-        assertEquals(Screen.Search, a.spot.screen)
-        a.press(KEYCODE_DPAD_CENTER); repeat(17) { a.press(KEYCODE_DPAD_RIGHT) }; a.press(KEYCODE_DPAD_CENTER)
-        assertEquals("ar", a.query); advanceUntilIdle()
+        val a = app(); search(a)
+        assertEquals(Screen.Search, a.spot.screen); assertFalse(a.typing)
+        a.press(KEYCODE_DPAD_CENTER); assertTrue(a.typing)
+        a.type("a"); a.type("ar"); advanceUntilIdle()
         assertEquals(listOf("Dune: Part Two", "Interstellar", "Arrival", "Parasite"), a.results.map { it.title })
-        a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER); advanceUntilIdle()
-        assertEquals("Dune: Part Two", (a.spot.screen as Screen.Detail).movie.title)
-        a.press(KEYCODE_BACK); assertEquals(3, a.spot.line); assertEquals("ar", a.query)
+        a.typed(); assertFalse(a.typing); assertEquals(3, a.spot.line)
+        a.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER); advanceUntilIdle()
+        assertEquals("Interstellar", (a.spot.screen as Screen.Detail).movie.title); assertEquals("Search", a.backName)
+        a.press(KEYCODE_BACK); assertEquals(3, a.spot.line); assertEquals(1, a.spot.col); assertEquals("ar", a.query)
+    }
+
+    @Test fun backClosesTheKeyboardFirst() = runTest {
+        val a = app(); search(a)
+        a.press(KEYCODE_DPAD_CENTER); assertTrue(a.key(KEYCODE_BACK))
+        assertFalse(a.typing); assertEquals(Screen.Search, a.spot.screen)
+        a.press(KEYCODE_DPAD_CENTER, KEYCODE_DPAD_DOWN); assertFalse(a.typing); assertEquals(2, a.spot.line)
+        // The TV's keyboard takes Back for itself, so OK can arrive with the field still open.
+        a.press(KEYCODE_DPAD_UP, KEYCODE_DPAD_CENTER, KEYCODE_DPAD_CENTER); assertFalse(a.typing); assertEquals(3, a.spot.line)
+    }
+
+    @Test fun categoriesFillTheGrid() = runTest {
+        val a = app(); search(a)
+        assertEquals(10, a.results.size)
+        a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT); assertEquals(3, a.spot.line)
+        a.press(KEYCODE_DPAD_DOWN); assertEquals(6, a.spot.col)
+        repeat(9) { a.press(KEYCODE_DPAD_RIGHT) }; assertEquals(9, a.spot.col)
+        a.press(KEYCODE_DPAD_DOWN); assertEquals(9, a.spot.col)
+        a.press(KEYCODE_DPAD_UP); assertEquals(3, a.spot.col)
+        repeat(4) { a.press(KEYCODE_DPAD_LEFT) }; assertEquals(2, a.spot.line); assertEquals(0, a.spot.col)
+        repeat(9) { a.press(KEYCODE_DPAD_DOWN) }; advanceUntilIdle()
+        assertEquals("Horror", CATEGORIES[a.category].name); assertEquals(listOf("Alien"), a.results.map { it.title })
+        a.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_LEFT); assertEquals(9, a.spot.col)
+        a.press(KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_UP, KEYCODE_DPAD_CENTER); a.type("a"); advanceUntilIdle()
+        assertEquals(0, a.category); assertTrue(a.results.size > 1)
+        a.press(KEYCODE_DPAD_DOWN); assertEquals(0, a.spot.col)
     }
 
     @Test fun errorCanBeRetriedAndBackLeavesApp() = runTest {
@@ -80,7 +138,7 @@ class AppModelTest {
         c.fail = null; a.press(KEYCODE_DPAD_CENTER); advanceUntilIdle()
         assertNull(a.error); assertEquals(3, a.rows.size)
         a.press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN)
-        assertTrue(a.key(KEYCODE_BACK)); assertEquals(1, a.spot.line)
+        assertTrue(a.key(KEYCODE_BACK)); assertTrue(a.showcase); assertEquals(1, a.spot.line)
         assertFalse(a.key(KEYCODE_BACK))
     }
 

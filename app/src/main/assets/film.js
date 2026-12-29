@@ -1,7 +1,6 @@
 // Runs in the server's page (any frame for now). Reports the page's <video> to the app and obeys the remote.
 // Driven by media events, never by polling the layout, so the page stays idle while the film plays.
-// WebFilm.kt calls this with { sync: seconds to play the sound earlier, maxWidth: widest picture to offer, 0 for any,
-// hardware: { codec: [fastest frame rate the TV's chip decodes at 1080p, at 4K] } }.
+// WebFilm.kt calls this with { sync: seconds to play the sound earlier, maxWidth: widest picture to offer, 0 for any }.
 ((config = {}) => {
   if (!window.TvBridge) return;
   const bridge = window.TvBridge;
@@ -49,27 +48,20 @@
     };
   }
 
-  // Drops the HLS versions wider than the limit, then those the TV's video chip can't decode (the CPU would, and the whole
-  // TV slows down). Each rule is ignored when it would leave nothing to play.
-  const CODECS = { avc: /avc[13]\./i, hevc: /(hvc1|hev1|dvh1|dvhe)\./i, vp9: /vp0?9/i, av1: /av01\./i };
-  const width = (l) => +(/RESOLUTION=(\d+)x/i.exec(l)?.[1] ?? 0);
-  const tooWide = (l) => config.maxWidth > 0 && width(l) > config.maxWidth;
-  const tooHard = (l) => {
-    const codec = Object.keys(CODECS).find((c) => CODECS[c].test(/CODECS="([^"]*)"/i.exec(l)?.[1] ?? '')), chip = config.hardware?.[codec];
-    return !!chip && +(/FRAME-RATE=([\d.]+)/i.exec(l)?.[1] ?? 1) > chip[width(l) > 1920 ? 1 : 0];
-  };
-  const drop = (text, unwanted) => {
-    const lines = text.split(/\r?\n/), version = (l) => l.startsWith('#EXT-X-STREAM-INF');
-    if (!lines.some((l) => version(l) && width(l) > 0 && !unwanted(l))) return text;
+  // Drops the HLS versions wider than the limit, unless the film has no smaller one.
+  const limit = (text) => {
+    if (typeof text !== 'string' || !text.includes('#EXT-X-STREAM-INF')) return text;
+    const width = (l) => (l.startsWith('#EXT-X-STREAM-INF') ? +(/RESOLUTION=(\d+)x/i.exec(l)?.[1] ?? 0) : 0);
+    const lines = text.split(/\r?\n/);
+    if (!lines.some((l) => width(l) > 0 && width(l) <= config.maxWidth)) return text;
     let skip = false;
     return lines.filter((l) => {
-      if (version(l) && unwanted(l)) { skip = true; return false; }
+      if (width(l) > config.maxWidth) { skip = true; return false; }
       if (skip && l && !l.startsWith('#')) { skip = false; return false; }
       return true;
     }).join('\n');
   };
-  const limit = (text) => (typeof text === 'string' && text.includes('#EXT-X-STREAM-INF') ? [tooWide, tooHard].reduce(drop, text) : text);
-  if (config.maxWidth || config.hardware) {
+  if (config.maxWidth) {
     wrap(XMLHttpRequest.prototype, 'responseText', limit);
     wrap(XMLHttpRequest.prototype, 'response', limit);
     const read = Response.prototype.text;

@@ -20,6 +20,22 @@
   };
   applyStyle(config.subtitleSize, config.subtitleBox);
 
+  // The app draws the only controls; hide the page's own bars, buttons and gradients, plus the
+  // browser's native video controls (their big play button also toggles play/pause behind the app).
+  const hideLegacy = () => {
+    const css = '.vp-controls, .vp-controls * { display: none !important; } ' +
+      'video::-webkit-media-controls, video::-webkit-media-controls-enclosure, video::-webkit-media-controls-panel, ' +
+      'video::-webkit-media-controls-play-button, video::-webkit-media-controls-start-playback-button { display: none !important; } ' +
+      'div[class*="from-black/70"], div[class*="from-black/80"] { display: none !important; }';
+    const put = () => {
+      let el = document.getElementById('tv-hide-legacy');
+      if (!el) { el = document.createElement('style'); el.id = 'tv-hide-legacy'; (document.head || document.documentElement).appendChild(el); }
+      el.textContent = css;
+    };
+    if (document.head || document.documentElement) put(); else document.addEventListener('DOMContentLoaded', put, { once: true });
+  };
+  hideLegacy();
+
   const wrap = (proto, name, get, set) => {
     const d = Object.getOwnPropertyDescriptor(proto, name);
     Object.defineProperty(proto, name, { ...d, get() { return get(d.get.call(this), this); }, ...(set && { set(v) { d.set.call(this, set(v, this)); } }) });
@@ -49,7 +65,12 @@
     };
   }
 
-  // The page's own subtitle list is JSON. Add its files as real <track>s, so the app's menu can switch them.
+  // The page's own subtitle list is JSON. Add its files as real <track>s, converting SRT to VTT.
+  const toVtt = (text) => {
+    if (/^\uFEFF?WEBVTT/i.test(text)) return text;
+    // SRT uses a comma before the milliseconds; VTT uses a dot.
+    return 'WEBVTT\n\n' + text.replace(/\r+/g, '').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
+  };
   const addSubs = (list) => {
     const items = (Array.isArray(list) ? list : []).map((s) => ({
       label: s.label || s.language || s.lang || 'Subtitles',
@@ -62,8 +83,12 @@
     for (const s of items) {
       if ([...video.textTracks].some((t) => t.label === s.label)) continue;
       const t = document.createElement('track');
-      t.kind = 'subtitles'; t.label = s.label; t.srclang = String(s.lang).slice(0, 2) || 'und'; t.src = s.url;
+      t.kind = 'subtitles'; t.label = s.label; t.srclang = String(s.lang).slice(0, 2) || 'und';
       video.appendChild(t);
+      // The page's files are often SRT; the browser only renders VTT, so convert and use a Blob.
+      fetch(s.url).then((r) => r.text()).then((text) => {
+        t.src = URL.createObjectURL(new Blob([toVtt(text)], { type: 'text/vtt' }));
+      }).catch(() => { t.src = s.url; });
     }
   };
   const maybeSubs = (v) => {
@@ -140,16 +165,18 @@
       video.play().catch(() => {});
     }
     if (e.target !== video) return;
+    if (video.controls) video.controls = false;
     sample();
     report();
   };
   for (const n of ['loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'seeked', 'timeupdate', 'ratechange', 'ended', 'error']) addEventListener(n, onMedia, true);
 
-  // Browsers only allow fullscreen after a real tap. The app sends one; the page itself never sees it.
+  // Browsers only allow fullscreen after a real tap. The app sends one; the page itself never sees a click,
+  // so its own player can't toggle play/pause behind the app's controls.
   for (const n of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) addEventListener(n, (e) => {
-    if (!video || document.fullscreenElement) return;
+    if (!video) return;
     e.stopImmediatePropagation();
-    if (n === 'click') { e.preventDefault(); video.requestFullscreen().then(report, () => {}); }
+    if (n === 'click') { e.preventDefault(); if (!document.fullscreenElement) video.requestFullscreen().then(report, () => {}); }
   }, true);
 
   bridge.onmessage = (e) => {
@@ -157,7 +184,7 @@
     if (m.cmd === 'style') { applyStyle(m.size, m.box); return; }
     if (m.cmd === 'start') { start = m.to; return; }
     if (!video) return;
-    if (m.cmd === 'toggle') { if (video.paused) video.play().catch(() => {}); else video.pause(); }
+    if (m.cmd === 'toggle') { if (video.paused) video.play().catch(() => {}); else video.pause(); bridge.postMessage(JSON.stringify({ debug: `toggle -> paused=${video.paused}` })); }
     if (m.cmd === 'pause') video.pause();
     if (m.cmd === 'seek') video.currentTime = m.to;
     if (m.cmd === 'speed') video.playbackRate = m.to;

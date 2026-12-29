@@ -74,7 +74,14 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
         return page?.let { menuKey(it, code, repeat) } ?: barKey(code, repeat)
     }
 
-    private fun toggle() { controls.togglePlay(); bar = true }
+    /** A remote can send the same play/pause press twice; ignore the second one. */
+    private var lastToggle = 0L
+    private fun toggle() {
+        val now = System.nanoTime() / 1_000_000
+        if (now - lastToggle < 300) return
+        lastToggle = now
+        controls.togglePlay(); bar = true
+    }
 
     private fun skip(by: Int) {
         if (duration <= 0) return

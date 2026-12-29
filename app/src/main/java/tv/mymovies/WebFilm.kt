@@ -83,6 +83,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     /** The frame that reports a video is the one that gets the remote's commands; "ready" from another frame must not steal it. */
     private fun receive(m: JSONObject, reply: JavaScriptReplyProxy) {
         if (m.has("ready")) return
+        if (m.has("debug")) { Log.i(TAG, "JS: ${m.optString("debug")}"); return }
         val hadPage = page != null
         page = reply
         if (!hadPage) postStyle()

@@ -95,7 +95,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     private fun openPage(url: String) {
         root.removeView(view)
         val gen = ++generation
-        web = WebFilm(this, url, resumeAt, store.audioSyncMs, if (store.web4k) 0 else 1920, store.subtitleSize, store.subtitleBox,
+        web = WebFilm(this, url, resumeAt, store.audioSyncMs, 0, store.webQuality, store.subtitleSize, store.subtitleBox,
             { s -> if (gen == generation) onPage(s) }) { p -> if (gen == generation) { save(); model.started = false; model.problem = p } }
             .also { root.addView(it, 0) }
     }
@@ -210,7 +210,15 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     /** A page only exposes some choices; the rest are up to the page. */
     private fun pageOptions(web: WebFilm, p: Page): List<Option> = when (p) {
-        Page.QUALITY -> listOf(false, true).map { k -> Option(if (k) "Up to 4K" else "Up to 1080p", store.web4k == k) { if (store.web4k != k) { store.web4k = k; reopenPage(web) } } }
+        Page.QUALITY -> {
+            val levels = page.optJSONArray("levels")?.let { a -> List(a.length()) { a.getJSONObject(it) } }.orEmpty()
+                .filter { it.optInt("h") > 0 }.distinctBy { it.optInt("h") }.sortedByDescending { it.optInt("h") }
+            val auto = Option("Auto", store.webQuality == 0) { if (store.webQuality != 0) { store.webQuality = 0; reopenPage(web) } }
+            if (levels.isEmpty()) listOf(auto) else listOf(auto) + levels.map { l ->
+                val h = l.optInt("h"); val w = l.optInt("w")
+                Option(PlayerLogic.quality(w, h), store.webQuality == h) { if (store.webQuality != h) { store.webQuality = h; reopenPage(web) } }
+            }
+        }
         Page.AUDIO -> if (!page.optBoolean("separateAudio")) emptyList() else (0..400 step 20).map { ms ->
             Option(if (ms == 0) "Off" else "$ms ms earlier", store.audioSyncMs == ms) { if (store.audioSyncMs != ms) { store.audioSyncMs = ms; reopenPage(web) } }
         }

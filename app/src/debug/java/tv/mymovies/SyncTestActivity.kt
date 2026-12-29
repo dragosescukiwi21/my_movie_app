@@ -13,7 +13,7 @@ class SyncTestActivity : Activity() {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val url = intent.dataString ?: return finish()
-        film = WebFilm(this, url, 0.0, intent.getIntExtra("sync", 0), intent.getIntExtra("width", 1920), .053f, false, {}) { Log.e("WebFilm", "Sync test: ${it.title}") }.also(::setContentView)
+        film = WebFilm(this, url, 0.0, intent.getIntExtra("sync", 0), intent.getIntExtra("width", 1920), 0, .053f, false, {}) { Log.e("WebFilm", "Sync test: ${it.title}") }.also(::setContentView)
     }
 
     override fun onStop() { super.onStop(); finish() }

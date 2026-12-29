@@ -23,7 +23,7 @@ import org.json.JSONObject
 
 /** Plays the film on the server's page. Third-party domains are allowed for now (guardrails removed temporarily). */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor", "RequiresFeature")
-class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit) : FrameLayout(context) {
+class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, quality: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit) : FrameLayout(context) {
     private val web = WebView(context)
     private var page: JavaScriptReplyProxy? = null
     private var full: View? = null
@@ -44,6 +44,11 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
         }
 
         web.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): android.webkit.WebResourceResponse? {
+                val u = r.url.toString()
+                if (u.contains(".m3u8") || u.contains(".mpd") || u.contains(".mp4") || u.contains("manifest")) Log.i(TAG, "Media: $u")
+                return null
+            }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
                 if (r.isForMainFrame) fail(Source.Problem("Can't reach your server", "Check the server address and that the TV is on the same network."))
             }
@@ -65,9 +70,10 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
                 receive(JSONObject(message.data!!), reply)
             }
             // Start and subtitle style travel with the script, so the frame that owns the video gets them without a round trip.
-            val config = JSONObject().put("sync", syncMs / 1000.0).put("maxWidth", maxWidth).put("start", start)
+            val config = JSONObject().put("sync", syncMs / 1000.0).put("maxWidth", maxWidth).put("quality", quality).put("start", start)
                 .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox)
             WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText().trim() } + "($config)", origin)
+            Log.i(TAG, "Page: $url")
             Log.i(TAG, "${Build.MODEL} (${Build.DEVICE}) Android ${Build.VERSION.SDK_INT}, WebView ${WebViewCompat.getCurrentWebViewPackage(context)?.versionName}, $config")
             postDelayed(noVideo, 25_000)
             web.loadUrl(url)
@@ -91,7 +97,8 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             fun since(k: String) = m.optInt(k) - last.optInt(k)
             val memory = ActivityManager.MemoryInfo().also(context.getSystemService(ActivityManager::class.java)::getMemoryInfo)
             val screen = display?.mode
-            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
+            val showing = m.optJSONArray("subs")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optBoolean("on") }.joinToString { it.optString("label") } }.orEmpty()
+            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
                 "free=${memory.availMem shr 20}/${memory.totalMem shr 20}MB${if (memory.lowMemory) " LOW" else ""} page=${web.width}x${web.height} screen=${screen?.physicalWidth}x${screen?.physicalHeight}@${screen?.refreshRate}")
             last = m
         }

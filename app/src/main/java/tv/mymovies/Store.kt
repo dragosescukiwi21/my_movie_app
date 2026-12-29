@@ -31,6 +31,10 @@ class Store(context: Context) {
     var web4k: Boolean
         get() = prefs.getBoolean("web4k", false)
         set(v) = prefs.edit { putBoolean("web4k", v) }
+    /** The HLS height the web player must use, or 0 for the page's own choice. */
+    var webQuality: Int
+        get() = prefs.getInt("webQuality", 0)
+        set(v) = prefs.edit { putInt("webQuality", v) }
 
     /** A key typed in Settings wins over one built into the app. */
     var tmdbKey: String

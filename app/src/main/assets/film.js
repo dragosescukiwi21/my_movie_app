@@ -1,10 +1,11 @@
 // Runs in the server's page (any frame for now). Reports the page's <video> to the app and obeys the remote.
 // Driven by media events, never by polling the layout, so the page stays idle while the film plays.
-// WebFilm.kt calls this with { sync: seconds to play the sound earlier, maxWidth: widest picture to offer, 0 for any }.
+// WebFilm.kt calls this with { sync, maxWidth, quality, start, subtitleSize, subtitleBox }.
 ((config = {}) => {
   if (!window.TvBridge) return;
   const bridge = window.TvBridge;
   let video = null, start = Number(config.start) || 0, drift = 0, sampled = 0, separateAudio = false, codec = '';
+  let levels = [], subsList = [], pendingSubs = [];
 
   // The app's subtitle size and box, applied to the page's own cues. CSS, so it changes without a reload.
   const applyStyle = (size, box) => {
@@ -48,25 +49,66 @@
     };
   }
 
-  // Drops the HLS versions wider than the limit, unless the film has no smaller one.
-  const limit = (text) => {
-    if (typeof text !== 'string' || !text.includes('#EXT-X-STREAM-INF')) return text;
-    const width = (l) => (l.startsWith('#EXT-X-STREAM-INF') ? +(/RESOLUTION=(\d+)x/i.exec(l)?.[1] ?? 0) : 0);
-    const lines = text.split(/\r?\n/);
-    if (!lines.some((l) => width(l) > 0 && width(l) <= config.maxWidth)) return text;
-    let skip = false;
-    return lines.filter((l) => {
-      if (width(l) > config.maxWidth) { skip = true; return false; }
-      if (skip && l && !l.startsWith('#')) { skip = false; return false; }
-      return true;
-    }).join('\n');
+  // The page's own subtitle list is JSON. Add its files as real <track>s, so the app's menu can switch them.
+  const addSubs = (list) => {
+    const items = (Array.isArray(list) ? list : []).map((s) => ({
+      label: s.label || s.language || s.lang || 'Subtitles',
+      url: s.file || s.url,
+      lang: s.lang || s.language || '',
+    })).filter((s) => s.url);
+    if (!items.length) return;
+    subsList = items;
+    if (!video) { pendingSubs = items; return; }
+    for (const s of items) {
+      if ([...video.textTracks].some((t) => t.label === s.label)) continue;
+      const t = document.createElement('track');
+      t.kind = 'subtitles'; t.label = s.label; t.srclang = String(s.lang).slice(0, 2) || 'und'; t.src = s.url;
+      video.appendChild(t);
+    }
   };
-  if (config.maxWidth) {
-    wrap(XMLHttpRequest.prototype, 'responseText', limit);
-    wrap(XMLHttpRequest.prototype, 'response', limit);
-    const read = Response.prototype.text;
-    Response.prototype.text = function () { return read.call(this).then(limit); };
-  }
+  const maybeSubs = (v) => {
+    if (!v) return;
+    if (Array.isArray(v)) { addSubs(v); return; }
+    if (Array.isArray(v.subtitles)) addSubs(v.subtitles);
+  };
+
+  // Reads the HLS master: reports the real levels and keeps only the one the app asked for.
+  const limit = (text) => {
+    if (typeof text !== 'string') { maybeSubs(text); return text; }
+    if (text.includes('"file"') || text.includes('"subtitles"')) { try { maybeSubs(JSON.parse(text)); } catch (e) {} }
+    if (!text.includes('#EXT-X-STREAM-INF')) return text;
+    const lines = text.split(/\r?\n/);
+    const variants = [];
+    for (let i = 0; i < lines.length; i++) {
+      if (!lines[i].startsWith('#EXT-X-STREAM-INF')) continue;
+      const m = /RESOLUTION=(\d+)x(\d+)/i.exec(lines[i]);
+      let j = i + 1;
+      while (j < lines.length && (!lines[j] || lines[j].startsWith('#'))) j++;
+      if (j >= lines.length) continue;
+      variants.push({ i, j, w: m ? +m[1] : 0, h: m ? +m[2] : 0 });
+    }
+    if (!variants.length) return text;
+    levels = [...new Map(variants.filter((v) => v.h > 0).map((v) => [v.h, { w: v.w, h: v.h }])).values()];
+    let keep = variants;
+    if (config.quality > 0) {
+      const exact = variants.filter((v) => v.h === config.quality);
+      keep = exact.length ? exact : variants.filter((v) => v.h > 0 && v.h <= config.quality).sort((a, b) => b.h - a.h).slice(0, 1);
+      if (!keep.length) keep = variants;
+    } else if (config.maxWidth > 0) {
+      const under = variants.filter((v) => v.w > 0 && v.w <= config.maxWidth);
+      if (under.length) keep = under;
+    }
+    const keepSet = new Set(keep.map((v) => v.i));
+    const drop = new Set();
+    for (const v of variants) if (!keepSet.has(v.i)) { drop.add(v.i); drop.add(v.j); }
+    return lines.filter((_, i) => !drop.has(i)).join('\n');
+  };
+  wrap(XMLHttpRequest.prototype, 'responseText', limit);
+  wrap(XMLHttpRequest.prototype, 'response', limit);
+  const read = Response.prototype.text;
+  Response.prototype.text = function () { return read.call(this).then(limit); };
+  const json = Response.prototype.json;
+  Response.prototype.json = function () { return json.call(this).then((v) => { maybeSubs(v); return v; }); };
 
   const report = () => {
     const q = video.getVideoPlaybackQuality(), b = video.buffered;
@@ -77,7 +119,7 @@
       paused: video.paused, ended: video.ended, waiting: !video.paused && video.readyState < 3,
       w: video.videoWidth, h: video.videoHeight, speed: video.playbackRate, error: video.error ? video.error.code : 0,
       subs: [...video.textTracks].map((t) => ({ label: t.label, lang: t.language, on: t.mode === 'showing' })),
-      full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, drift: Math.round(drift * 1000), separateAudio, codec,
+      levels, full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, drift: Math.round(drift * 1000), separateAudio, codec,
     }));
   };
 
@@ -93,6 +135,7 @@
     if (e.type === 'loadedmetadata' && e.target !== video) {
       video = e.target;
       video.controls = false;
+      if (subsList.length) addSubs(subsList); else if (pendingSubs.length) { addSubs(pendingSubs); pendingSubs = []; }
       if (start > 0) video.currentTime = start;
       video.play().catch(() => {});
     }

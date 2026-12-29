@@ -23,6 +23,15 @@ class Store(context: Context) {
         get() = prefs.getBoolean("subtitleBox", false)
         set(v) = prefs.edit { putBoolean("subtitleBox", v) }
 
+    /** How much earlier the web player plays the sound, to make up for the TV's own audio delay. 120 was measured on a Bravia VH21; kept to the menu's steps of 20. */
+    var audioSyncMs: Int
+        get() = (prefs.getInt("audioSyncMs", 120) + 10) / 20 * 20
+        set(v) = prefs.edit { putInt("audioSyncMs", v) }
+    /** Off by default: most TVs can't show 4K smoothly from a web page. */
+    var web4k: Boolean
+        get() = prefs.getBoolean("web4k", false)
+        set(v) = prefs.edit { putBoolean("web4k", v) }
+
     /** A key typed in Settings wins over one built into the app. */
     var tmdbKey: String
         get() = prefs.getString("tmdbKey", "")!!.ifEmpty { BuildConfig.TMDB_KEY }

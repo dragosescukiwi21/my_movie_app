@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <application>
+        <!-- Only adb holds DUMP, so other apps can't open this. -->
+        <activity
+            android:name=".SyncTestActivity"
+            android:configChanges="orientation|screenSize|keyboard|keyboardHidden|navigation"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
+    </application>
+</manifest>

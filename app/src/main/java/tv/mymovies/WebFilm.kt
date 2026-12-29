@@ -3,6 +3,7 @@ package tv.mymovies
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Color
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import android.view.MotionEvent
@@ -11,39 +12,36 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
-import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
-import androidx.core.net.toUri
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
 import org.json.JSONObject
 
-/** Plays the film on the server's own page. Nothing from another domain is loaded or controlled. */
+/** Plays the film on the server's page. Third-party domains are allowed for now (guardrails removed temporarily). */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor", "RequiresFeature")
-class WebFilm(context: Context, url: String, start: Double, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit) : FrameLayout(context) {
+class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit) : FrameLayout(context) {
     private val web = WebView(context)
     private var page: JavaScriptReplyProxy? = null
     private var full: View? = null
     private var tapped = false
     private var logged = 0L
-    private val noVideo = Runnable { onProblem(Source.Problem("No video found on your server's page", "The film has to play from your server's own domain.")) }
+    private var styleSize = subtitleSize
+    private var styleBox = subtitleBox
+    private val noVideo = Runnable { onProblem(Source.Problem("No video found on the page", "The page didn't report a video it can play.")) }
 
     init {
         addView(web)
         web.setBackgroundColor(Color.BLACK)
         web.isFocusable = false
-        web.settings.run { javaScriptEnabled = true; domStorageEnabled = true; mediaPlaybackRequiresUserGesture = false }
+        web.settings.run {
+            javaScriptEnabled = true; domStorageEnabled = true; mediaPlaybackRequiresUserGesture = false
+            mixedContentMode = android.webkit.WebSettings.MIXED_CONTENT_ALWAYS_ALLOW
+        }
 
         web.webViewClient = object : WebViewClient() {
-            override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = !PlayerLogic.sameSite("${r.url}", url)
-            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
-                if (PlayerLogic.sameSite("${r.url}", url)) return null
-                Log.w(TAG, "Blocked other domain: ${r.url.host}")
-                return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
-            }
             override fun onReceivedError(v: WebView, r: WebResourceRequest, e: WebResourceError) {
                 if (r.isForMainFrame) fail(Source.Problem("Can't reach your server", "Check the server address and that the TV is on the same network."))
             }
@@ -52,26 +50,33 @@ class WebFilm(context: Context, url: String, start: Double, private val onState:
                 return true
             }
         }
-        // Real fullscreen, not a stretched page, lets the TV show the video on its own 4K layer.
+        // Fullscreen only hides the rest of the page. On most TVs WebView still draws video at the app's resolution, not on a 4K layer.
         web.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(v: View, done: CustomViewCallback) { full = v; addView(v, LayoutParams(-1, -1)); web.visibility = INVISIBLE }
             override fun onHideCustomView() { full?.let(::removeView); full = null; web.visibility = VISIBLE }
         }
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER) && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
-            val origin = setOf(url.toUri().run { "$scheme://$encodedAuthority" })
-            WebViewCompat.addWebMessageListener(web, "TvBridge", origin) { _, message, _, mainFrame, reply ->
-                if (mainFrame) receive(JSONObject(message.data!!), reply, start)
+            val origin = setOf("*")
+            WebViewCompat.addWebMessageListener(web, "TvBridge", origin) { _, message, _, _, reply ->
+                receive(JSONObject(message.data!!), reply)
             }
-            WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText() }, origin)
+            // Start and subtitle style travel with the script, so the frame that owns the video gets them without a round trip.
+            val config = JSONObject().put("sync", syncMs / 1000.0).put("maxWidth", maxWidth).put("start", start)
+                .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox)
+            WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText().trim() } + "($config)", origin)
+            Log.i(TAG, "${Build.MODEL} (${Build.DEVICE}) Android ${Build.VERSION.SDK_INT}, WebView ${WebViewCompat.getCurrentWebViewPackage(context)?.versionName}, $config")
             postDelayed(noVideo, 25_000)
             web.loadUrl(url)
         } else post { fail(Source.Problem("This TV's web player is too old", "Update Android System WebView in the Play Store.")) }
     }
 
-    private fun receive(m: JSONObject, reply: JavaScriptReplyProxy, start: Double) {
+    /** The frame that reports a video is the one that gets the remote's commands; "ready" from another frame must not steal it. */
+    private fun receive(m: JSONObject, reply: JavaScriptReplyProxy) {
+        if (m.has("ready")) return
+        val hadPage = page != null
         page = reply
-        if (m.has("ready")) return send("start", start)
+        if (!hadPage) postStyle()
         removeCallbacks(noVideo)
         if (!tapped) { tapped = true; tap() }
         onState(m)
@@ -79,7 +84,7 @@ class WebFilm(context: Context, url: String, start: Double, private val onState:
         val now = SystemClock.elapsedRealtime()
         if (now - logged > 10_000) {
             logged = now
-            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} dropped=${m.optInt("dropped")}/${m.optInt("total")} picture-sound=${m.optInt("drift")}ms ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s")
+            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} dropped=${m.optInt("dropped")}/${m.optInt("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s")
         }
     }
 
@@ -95,6 +100,11 @@ class WebFilm(context: Context, url: String, start: Double, private val onState:
     private fun fail(p: Source.Problem) { removeCallbacks(noVideo); onProblem(p) }
 
     fun send(cmd: String, to: Number = 0) { page?.postMessage(JSONObject().put("cmd", cmd).put("to", to).toString()) }
+    /** Subtitle size and box are CSS on the page's own cues, so they change without reloading the film. */
+    fun sendStyle(size: Float, box: Boolean) { styleSize = size; styleBox = box; postStyle() }
+    private fun postStyle() { page?.postMessage(JSONObject().put("cmd", "style").put("size", styleSize.toDouble()).put("box", styleBox).toString()) }
+    /** Where the page actually ended up, so a quality or sync change reloads the player, not the page that redirected to it. */
+    fun currentUrl() = web.url ?: url
     fun pause() { send("pause"); web.onPause() }
     fun resume() = web.onResume()
     fun release() { removeCallbacks(noVideo); removeAllViews(); web.destroy() }

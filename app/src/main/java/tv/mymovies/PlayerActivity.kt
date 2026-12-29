@@ -46,11 +46,15 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     private var web: WebFilm? = null
     private var page = JSONObject()
     private var finished = false
+    private var resumeAt = 0.0
+    /** Bumped for each page, so a late message from a page that was replaced can't change the new one. */
+    private var generation = 0
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         store = Store(this)
+        resumeAt = intent.getDoubleExtra("start", 0.0)
         model = PlayerModel(Movie.fromJson(JSONObject(intent.getStringExtra("movie")!!)), this)
 
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true).setDefaultRequestProperties(mapOf("Accept" to Source.ACCEPT))
@@ -90,7 +94,22 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     private fun openPage(url: String) {
         root.removeView(view)
-        web = WebFilm(this, url, intent.getDoubleExtra("start", 0.0), ::onPage) { save(); model.started = false; model.problem = it }.also { root.addView(it, 0) }
+        val gen = ++generation
+        web = WebFilm(this, url, resumeAt, store.audioSyncMs, if (store.web4k) 0 else 1920, store.subtitleSize, store.subtitleBox,
+            { s -> if (gen == generation) onPage(s) }) { p -> if (gen == generation) { save(); model.started = false; model.problem = p } }
+            .also { root.addView(it, 0) }
+    }
+
+    /** Sync and quality apply as the film loads, so changing them loads it again at the same place. */
+    private fun reopenPage(old: WebFilm) {
+        if (model.started) resumeAt = model.position
+        save()
+        model.started = false
+        page = JSONObject()
+        root.removeView(old)
+        old.release()
+        openPage(old.currentUrl())
+        model.tracks++
     }
 
     private fun onPage(s: JSONObject) {
@@ -165,7 +184,9 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     override fun toggleSubtitles() {
         web?.let { w ->
             val subs = pageSubs()
-            return w.send("subs", if (subtitlesOn()) -1 else subs.indexOfFirst { it.optString("lang").startsWith("en") }.coerceAtLeast(0))
+            w.send("subs", if (subtitlesOn()) -1 else subs.indexOfFirst { it.optString("lang").startsWith("en") }.coerceAtLeast(0))
+            model.tracks++
+            return
         }
         if (subtitlesOn()) return subtitlesOff()
         val all = tracks(C.TRACK_TYPE_TEXT)
@@ -189,13 +210,21 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     /** A page only exposes some choices; the rest are up to the page. */
     private fun pageOptions(web: WebFilm, p: Page): List<Option> = when (p) {
-        Page.QUALITY -> listOf(Option(PlayerLogic.quality(page.optInt("w"), page.optInt("h")), true) {})
+        Page.QUALITY -> listOf(false, true).map { k -> Option(if (k) "Up to 4K" else "Up to 1080p", store.web4k == k) { if (store.web4k != k) { store.web4k = k; reopenPage(web) } } }
+        Page.AUDIO -> if (!page.optBoolean("separateAudio")) emptyList() else (0..400 step 20).map { ms ->
+            Option(if (ms == 0) "Off" else "$ms ms earlier", store.audioSyncMs == ms) { if (store.audioSyncMs != ms) { store.audioSyncMs = ms; reopenPage(web) } }
+        }
         Page.SUBTITLES -> pageSubs().let { all ->
-            if (all.isEmpty()) emptyList() else listOf(Option("Off", !subtitlesOn()) { web.send("subs", -1) }) + all.mapIndexed { n, t ->
-                Option(PlayerLogic.track(t.optString("label"), t.optString("lang").ifEmpty { null }, "Track ${n + 1}"), t.optBoolean("on")) { web.send("subs", n) }
+            if (all.isEmpty()) emptyList() else listOf(Option("Off", !subtitlesOn()) { web.send("subs", -1); model.tracks++ }) + all.mapIndexed { n, t ->
+                Option(PlayerLogic.track(t.optString("label"), t.optString("lang").ifEmpty { null }, "Track ${n + 1}"), t.optBoolean("on")) { web.send("subs", n); model.tracks++ }
             }
         }
-        Page.SPEED -> SPEEDS.map { s -> Option(if (s == 1f) "Normal" else "${s}x", page.optDouble("speed", 1.0).toFloat() == s) { web.send("speed", s) } }
+        Page.SPEED -> SPEEDS.map { s -> Option(if (s == 1f) "Normal" else "${s}x", page.optDouble("speed", 1.0).toFloat() == s) { web.send("speed", s); model.tracks++ } }
+        Page.STYLE -> listOf("Small" to .042f, "Medium" to .053f, "Large" to .07f).map { (n, v) ->
+            Option("$n text", store.subtitleSize == v) { store.subtitleSize = v; web.sendStyle(v, store.subtitleBox); model.tracks++ }
+        } + listOf(false, true).map { b ->
+            Option(if (b) "Dark box behind text" else "Outline only", store.subtitleBox == b) { store.subtitleBox = b; web.sendStyle(store.subtitleSize, b); model.tracks++ }
+        }
         else -> emptyList()
     }
 

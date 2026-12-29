@@ -1,9 +1,71 @@
-// Runs in the server's own page, top frame only. Reports the page's <video> to the app and obeys the remote.
+// Runs in the server's page (any frame for now). Reports the page's <video> to the app and obeys the remote.
 // Driven by media events, never by polling the layout, so the page stays idle while the film plays.
-(() => {
-  if (window !== window.top || !window.TvBridge) return;
+// WebFilm.kt calls this with { sync: seconds to play the sound earlier, maxWidth: widest picture to offer, 0 for any }.
+((config = {}) => {
+  if (!window.TvBridge) return;
   const bridge = window.TvBridge;
-  let video = null, start = 0, drift = 0, sampled = 0;
+  let video = null, start = Number(config.start) || 0, drift = 0, sampled = 0, separateAudio = false;
+
+  // The app's subtitle size and box, applied to the page's own cues. CSS, so it changes without a reload.
+  const applyStyle = (size, box) => {
+    const css = `video::cue { color: #fff !important; font-family: sans-serif; font-size: ${((size ?? 0.053) * 100).toFixed(2)}vh !important; ` +
+      `background-color: ${box ? 'rgba(0,0,0,.7)' : 'transparent'} !important; ${box ? '' : 'text-shadow: 0 0 2px #000, 0 0 2px #000 !important;'} }`;
+    const put = () => {
+      let el = document.getElementById('tv-cue-style');
+      if (!el) { el = document.createElement('style'); el.id = 'tv-cue-style'; (document.head || document.documentElement).appendChild(el); }
+      el.textContent = css;
+    };
+    if (document.head || document.documentElement) put(); else document.addEventListener('DOMContentLoaded', put, { once: true });
+  };
+  applyStyle(config.subtitleSize, config.subtitleBox);
+
+  const wrap = (proto, name, get, set) => {
+    const d = Object.getOwnPropertyDescriptor(proto, name);
+    Object.defineProperty(proto, name, { ...d, get() { return get(d.get.call(this), this); }, ...(set && { set(v) { d.set.call(this, set(v, this)); } }) });
+  };
+
+  // WebView can't see the delay the TV adds to sound, so the picture runs ahead. Streaming players feed sound and
+  // picture separately, so the sound can be placed earlier. The player is shown the times it expects.
+  if (window.MediaSource) {
+    const audio = new WeakSet(), by = (b) => (audio.has(b) ? config.sync : 0);
+    const add = MediaSource.prototype.addSourceBuffer, remove = SourceBuffer.prototype.remove;
+    wrap(SourceBuffer.prototype, 'timestampOffset', (v, b) => v + by(b), (v, b) => v - by(b));
+    wrap(SourceBuffer.prototype, 'buffered', (r, b) => {
+      if (!by(b)) return r;
+      // Sound before 0 is cut off, so a range from the very start still starts there.
+      const at = (t) => (t < 0.1 ? t : t + by(b));
+      return { length: r.length, start: (i) => at(r.start(i)), end: (i) => r.end(i) + by(b) };
+    });
+    SourceBuffer.prototype.remove = function (from, to) {
+      const f = Math.max(0, from - by(this));
+      return remove.call(this, f, by(this) ? Math.max(f + 0.001, to - by(this)) : to);
+    };
+    MediaSource.prototype.addSourceBuffer = function (type) {
+      const b = add.call(this, type);
+      if (/^audio\//i.test(type)) { separateAudio = true; audio.add(b); if (config.sync) b.timestampOffset = 0; }
+      return b;
+    };
+  }
+
+  // Drops the HLS versions wider than the limit, unless the film has no smaller one.
+  const limit = (text) => {
+    if (typeof text !== 'string' || !text.includes('#EXT-X-STREAM-INF')) return text;
+    const width = (l) => (l.startsWith('#EXT-X-STREAM-INF') ? +(/RESOLUTION=(\d+)x/i.exec(l)?.[1] ?? 0) : 0);
+    const lines = text.split(/\r?\n/);
+    if (!lines.some((l) => width(l) > 0 && width(l) <= config.maxWidth)) return text;
+    let skip = false;
+    return lines.filter((l) => {
+      if (width(l) > config.maxWidth) { skip = true; return false; }
+      if (skip && l && !l.startsWith('#')) { skip = false; return false; }
+      return true;
+    }).join('\n');
+  };
+  if (config.maxWidth) {
+    wrap(XMLHttpRequest.prototype, 'responseText', limit);
+    wrap(XMLHttpRequest.prototype, 'response', limit);
+    const read = Response.prototype.text;
+    Response.prototype.text = function () { return read.call(this).then(limit); };
+  }
 
   const report = () => {
     const q = video.getVideoPlaybackQuality(), b = video.buffered;
@@ -14,11 +76,11 @@
       paused: video.paused, ended: video.ended, waiting: !video.paused && video.readyState < 3,
       w: video.videoWidth, h: video.videoHeight, speed: video.playbackRate, error: video.error ? video.error.code : 0,
       subs: [...video.textTracks].map((t) => ({ label: t.label, lang: t.language, on: t.mode === 'showing' })),
-      full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, drift: Math.round(drift * 1000),
+      full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, drift: Math.round(drift * 1000), separateAudio,
     }));
   };
 
-  // How far the picture is from the sound, checked on one frame every 5 s. currentTime follows the audio clock.
+  // How far the picture is from the browser's audio clock, checked on one frame every 5 s. Delay added by the TV doesn't show here.
   const sample = () => {
     if (!video.requestVideoFrameCallback || performance.now() - sampled < 5000) return;
     sampled = performance.now();
@@ -48,6 +110,7 @@
 
   bridge.onmessage = (e) => {
     const m = JSON.parse(e.data);
+    if (m.cmd === 'style') { applyStyle(m.size, m.box); return; }
     if (m.cmd === 'start') { start = m.to; return; }
     if (!video) return;
     if (m.cmd === 'toggle') { if (video.paused) video.play().catch(() => {}); else video.pause(); }
@@ -57,4 +120,4 @@
     if (m.cmd === 'subs') { [...video.textTracks].forEach((t, i) => { t.mode = i === m.to ? 'showing' : 'disabled'; }); report(); }
   };
   bridge.postMessage('{"ready":true}');
-})();
+})

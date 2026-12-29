@@ -10,16 +10,17 @@ data class Movie(
     val poster: String? = null,
     val backdrop: String? = null,
     val genres: String = "",
+    val rating: Double = 0.0,
 ) {
     val meta get() = listOf(year, genres).filter { it.isNotEmpty() }
 
     fun toJson() = JSONObject().put("id", id).put("title", title).put("year", year).put("overview", overview)
-        .put("poster", poster).put("backdrop", backdrop).put("genres", genres)
+        .put("poster", poster).put("backdrop", backdrop).put("genres", genres).put("rating", rating)
 
     companion object {
         fun fromJson(o: JSONObject) = Movie(
             o.getInt("id"), o.getString("title"), o.optString("year"), o.optString("overview"),
-            o.text("poster"), o.text("backdrop"), o.optString("genres"),
+            o.text("poster"), o.text("backdrop"), o.optString("genres"), o.optDouble("rating", 0.0),
         )
     }
 }
@@ -33,4 +34,18 @@ data class Progress(val movie: Movie, val position: Double, val duration: Double
 
 class Shelf(val name: String, val movies: List<Movie>, val wide: Boolean = false)
 
-class Details(val runtime: String, val genres: String, val similar: List<Movie>)
+class Person(val name: String, val role: String)
+
+class Details(
+    val runtime: String,
+    val genres: String,
+    val similar: List<Movie>,
+    val rating: Double = 0.0,
+    val certificate: String = "",
+    val cast: List<Person> = emptyList(),
+    /** Label and value pairs, such as Director and a name. */
+    val facts: List<Pair<String, String>> = emptyList(),
+)
+
+/** A film category; [id] is TMDB's genre number, or null for every film. */
+class Category(val name: String, val id: Int?)

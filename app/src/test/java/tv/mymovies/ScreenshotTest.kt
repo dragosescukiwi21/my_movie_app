@@ -25,6 +25,9 @@ class ScreenshotTest {
     private val colors = listOf(0xFFE07B34, 0xFFD8A468, 0xFF7A2A12, 0xFFD9652A, 0xFF27405C, 0xFF9DB0B4, 0xFF16302A, 0xFFF0B7B0, 0xFF7E9A84, 0xFF26406F).map { it.toInt() }
     private lateinit var store: Store
 
+    /** The showcase rolls for ever, and a screenshot waits until nothing moves. */
+    @Before fun holdShowcase() { android.animation.ValueAnimator::class.java.getMethod("setDurationScale", Float::class.java).invoke(null, 0f) }
+
     @Before fun images() {
         val engine = FakeImageLoaderEngine.Builder()
         colors.forEachIndexed { i, c -> engine.intercept({ it is String && it.matches(Regex(".*/[pb]${i + 1}\\.jpg")) }, ColorImage(c)) }
@@ -42,15 +45,20 @@ class ScreenshotTest {
         captureRoboImage(System.getProperty("java.io.tmpdir") + "/tvscreens/$name.png") { App(model) }
     }
 
-    @Test fun home() = shot("home", KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
+    @Test fun home() = shot("home")
+    @Test fun browsing() = shot("browsing", KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT)
     @Test fun continueWatching() {
         store.saveProgress(FILMS[0], 4000.0, 8880.0); store.saveProgress(FILMS[7], 5000.0, 6000.0)
-        shot("continue")
+        shot("continue", KEYCODE_DPAD_DOWN)
     }
-    @Test fun lowerRow() = shot("lower", KEYCODE_DPAD_DOWN, *IntArray(8) { KEYCODE_DPAD_RIGHT })
+    @Test fun lowerRow() = shot("lower", KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, *IntArray(8) { KEYCODE_DPAD_RIGHT })
     @Test fun detail() = shot("detail", KEYCODE_DPAD_CENTER)
+    @Test fun detailMore() = shot("detail-more", KEYCODE_DPAD_CENTER, KEYCODE_DPAD_DOWN)
+    @Test fun detailResume() { store.saveProgress(FILMS[0], 4000.0, 8880.0); shot("detail-resume", KEYCODE_DPAD_CENTER, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT) }
     @Test fun missing() = shot("missing", KEYCODE_DPAD_CENTER, catalog = FakeCatalog(missing = setOf(1)))
-    @Test fun search() = shot("search", KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER, KEYCODE_DPAD_CENTER)
+    @Test fun search() = shot("search", KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN)
+    @Test fun searchGrid() = shot("search-grid", KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_DOWN)
+    @Test fun searchTyping() = shot("search-typing", KEYCODE_DPAD_UP, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_RIGHT, KEYCODE_DPAD_CENTER, KEYCODE_DPAD_CENTER)
     @Test fun error() = shot("error", catalog = FakeCatalog(fail = "Can't reach TMDB. Check the TV's internet connection."))
 
     @Test fun settings() {

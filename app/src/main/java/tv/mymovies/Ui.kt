@@ -72,6 +72,8 @@ import java.time.format.DateTimeFormatter
 import java.util.Locale
 
 internal val Ground = Color(0xFF1A1A1A)
+/** Behind every screen except the player, which keeps [Ground]. */
+private val Night = Color(0xFF080808)
 private val Panel = Color(0xFF2C2C2E)
 internal val Soft = Color(0xFFD1D1D6)
 private val Grey = Color(0xFFA1A1A6)
@@ -102,7 +104,7 @@ fun App(model: AppModel) {
     val screen = spot.screen
     // Layout is fixed for a TV, so the system font size must not break it.
     CompositionLocalProvider(LocalDensity provides Density(LocalDensity.current.density, 1f)) {
-        Box(Modifier.fillMaxSize().background(Ground)) {
+        Box(Modifier.fillMaxSize().background(Night)) {
             when (screen) {
                 is Screen.Detail -> key(spot) { DetailScreen(model, screen.movie) }
                 Screen.Search -> SearchScreen(model)
@@ -165,11 +167,13 @@ private fun Backdrop(movie: Movie?, modifier: Modifier, wait: Long, fade: Int, s
     }
 }
 
-private fun across(vararg stops: Pair<Float, Float>) = Brush.horizontalGradient(*stops.map { it.first to Ground.copy(alpha = it.second) }.toTypedArray())
-private fun down(vararg stops: Pair<Float, Float>) = Brush.verticalGradient(*stops.map { it.first to Ground.copy(alpha = it.second) }.toTypedArray())
+private fun across(vararg stops: Pair<Float, Float>) = Brush.horizontalGradient(*stops.map { it.first to Night.copy(alpha = it.second) }.toTypedArray())
+private fun down(vararg stops: Pair<Float, Float>) = Brush.verticalGradient(*stops.map { it.first to Night.copy(alpha = it.second) }.toTypedArray())
 
 private val PreviewShade = Modifier.background(across(0f to 1f, .4f to .7f, .8f to .15f)).background(down(0f to .6f, .25f to 0f, .5f to 0f, 1f to 1f))
 private val ShowcaseShade = Modifier.background(across(0f to .92f, .36f to .66f, .76f to 0f)).background(down(0f to .7f, .22f to 0f, .6f to 0f, 1f to .85f))
+
+private val FilmShade = Modifier.background(across(0f to .94f, .42f to .84f, .78f to .3f, 1f to .12f)).background(down(0f to .6f, .22f to 0f, .45f to 0f, .8f to .8f, .96f to 1f))
 
 private fun stars(rating: Double) = if (rating > 0) "★ " + String.format(Locale.US, "%.1f", rating) else ""
 
@@ -358,13 +362,13 @@ private fun DetailScreen(model: AppModel, m: Movie) {
     var top by remember { mutableStateOf(382.dp) }
     val moved by animateFloatAsState(if (more) 1f else 0f, tween(700, easing = Smooth), label = "page")
     Box(Modifier.fillMaxSize()) {
+        Backdrop(m, Modifier.fillMaxSize(), 0, 0, FilmShade)
+        Box(Modifier.fillMaxSize().graphicsLayer { alpha = moved }.background(Night.copy(alpha = .7f)))
         Column(
             Modifier.wrapContentHeight(Alignment.Top, unbounded = true).padding(start = Margin, top = 88.dp)
                 .graphicsLayer { translationY = -moved * (top - 142.dp).toPx() },
         ) {
             Row(Modifier.heightIn(min = 382.dp).padding(bottom = 12.dp).onSizeChanged { top = with(density) { it.height.toDp() } + 12.dp }) {
-                Art(m.poster ?: m.backdrop, false, Modifier.size(230.dp, 345.dp), "w500")
-                Spacer(Modifier.width(Margin))
                 About(model, m, d, spot)
             }
             val similar = d?.similar.orEmpty()

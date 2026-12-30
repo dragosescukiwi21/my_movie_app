@@ -27,7 +27,7 @@ data class Movie(
 /** org.json turns a JSON null into the string "null". */
 fun JSONObject.text(key: String): String? = if (isNull(key)) null else optString(key).ifEmpty { null }
 
-data class Progress(val movie: Movie, val position: Double, val duration: Double) {
+data class Progress(val movie: Movie, val position: Double, val duration: Double, val updatedAt: Long = 0L) {
     val fraction get() = if (duration > 0) (position / duration).toFloat().coerceIn(0f, 1f) else 0f
 }
 

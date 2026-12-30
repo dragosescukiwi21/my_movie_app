@@ -27,12 +27,16 @@ import org.json.JSONObject
 
 /** Plays the film on the server's page. Third-party domains are allowed for now (guardrails removed temporarily). */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor", "RequiresFeature")
-class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, quality: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit) : FrameLayout(context) {
+class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, quality: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit,
+              private val onProgress: (Double, Double, Long) -> Unit = { _, _, _ -> }, private val onSettings: (JSONObject) -> Unit = {}, private val movieId: Int = 0) : FrameLayout(context) {
     private val web = WebView(context)
     private var page: JavaScriptReplyProxy? = null
     private var full: View? = null
     private var tapped = false
     private var logged = 0L
+    private var loggedProgress = false
+    private var loggedChoices = ""
+    private var settings = JSONObject()
     private var last = JSONObject()
     private var styleSize = subtitleSize
     private var styleBox = subtitleBox
@@ -79,7 +83,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             }
             // Start and subtitle style travel with the script, so the frame that owns the video gets them without a round trip.
             val config = JSONObject().put("sync", syncMs / 1000.0).put("maxWidth", maxWidth).put("quality", quality).put("start", start)
-                .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox)
+                .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox).put("id", movieId)
             WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText().trim() } + "($config)", origin)
             Log.i(TAG, "Page: $url")
             Log.i(TAG, "${Build.MODEL} (${Build.DEVICE}) Android ${Build.VERSION.SDK_INT}, WebView ${WebViewCompat.getCurrentWebViewPackage(context)?.versionName}, $config")
@@ -90,6 +94,38 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
 
     /** The frame that reports a video is the one that gets the remote's commands; "ready" from another frame must not steal it. */
     private fun receive(m: JSONObject, reply: JavaScriptReplyProxy) {
+        when (m.optString("kind")) {
+            "progress" -> {
+                val watched = m.optDouble("watched", 0.0)
+                val duration = m.optDouble("duration", 0.0)
+                val updatedAt = m.optLong("updatedAt", 0L)
+                if (watched.isFinite() && duration.isFinite() && duration > 0.0 && watched >= 0.0) {
+                    if (!loggedProgress && watched > 0.0) {
+                        loggedProgress = true
+                        Log.i(TAG, "Vidora progress: ${"%.1f".format(java.util.Locale.US, watched)}/${"%.1f".format(java.util.Locale.US, duration)}s updated=$updatedAt")
+                    }
+                    onProgress(watched, duration, updatedAt)
+                }
+                return
+            }
+            "settings" -> {
+                val source = m.optString("source")
+                val changed = source != settings.optString("source")
+                settings = m
+                if (changed) Log.i(TAG, "Vidora source: ${source.ifEmpty { "auto" }} of ${m.optJSONArray("sourceOrder")?.length() ?: 0}")
+                onSettings(m)
+                return
+            }
+            "event" -> {
+                Log.i(TAG, "Vidora event: ${m.optString("event")} at ${"%.1f".format(java.util.Locale.US, m.optDouble("pos"))}s")
+                return
+            }
+            "failed" -> {
+                Log.w(TAG, "Vidora page failed: ${m.optString("reason")}")
+                fail(Source.Problem("The page couldn't play this film", "None of the page's sources would play."))
+                return
+            }
+        }
         if (m.has("ready")) return
         if (m.has("debug")) { Log.i(TAG, "JS: ${m.optString("debug")}"); return }
         val hadPage = page != null
@@ -97,6 +133,15 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
         if (!hadPage) postStyle()
         removeCallbacks(noVideo)
         if (!tapped) { tapped = true; tap() }
+        val srcs = m.optJSONArray("srcs")
+        if (srcs != null) {
+            val src = m.optInt("src", -1)
+            val line = srcs.let { a -> (0 until a.length()).joinToString(" | ") { i -> (if (i == src) "*" else "") + a.optString(i) } }
+            if (line.isNotEmpty() && line != loggedChoices) {
+                loggedChoices = line
+                Log.i(TAG, "Vidora choices: $line")
+            }
+        }
         onState(m)
         // adb logcat -s WebFilm
         val now = SystemClock.elapsedRealtime()
@@ -108,7 +153,8 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             val memory = ActivityManager.MemoryInfo().also(context.getSystemService(ActivityManager::class.java)::getMemoryInfo)
             val screen = display?.mode
             val showing = m.optJSONArray("subs")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optBoolean("on") }.joinToString { it.optString("label") } }.orEmpty()
-            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
+            val sourceLabel = m.optJSONArray("srcs")?.optString(m.optInt("src", -1)).orEmpty().ifEmpty { settings.optString("source") }.ifEmpty { "auto" }
+            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} source=$sourceLabel showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
                 "free=${memory.availMem shr 20}/${memory.totalMem shr 20}MB${if (memory.lowMemory) " LOW" else ""} page=${web.width}x${web.height} screen=${screen?.physicalWidth}x${screen?.physicalHeight}@${screen?.refreshRate}")
             last = m
         }

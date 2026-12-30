@@ -43,7 +43,16 @@ fun PlayerScreen(m: PlayerModel) = CompositionLocalProvider(LocalDensity provide
         if (m.started && m.buffering) Spinner(Modifier.align(Alignment.Center))
         AnimatedVisibility(m.started && (m.bar || !m.playing && !m.buffering), Modifier.align(Alignment.BottomCenter), fadeIn(), fadeOut()) { Bar(m) }
         m.page?.let { Panel(m, it, Modifier.align(Alignment.BottomEnd).padding(end = 48.dp, bottom = 118.dp)) }
+        if (m.showStats && m.stats.isNotEmpty()) StatsOverlay(m.stats, Modifier.align(Alignment.TopStart).padding(start = 24.dp, top = 20.dp))
     }
+}
+
+@Composable
+private fun StatsOverlay(text: String, modifier: Modifier = Modifier) = Column(
+    modifier.widthIn(max = 640.dp).background(Color.Black.copy(alpha = .68f), RoundedCornerShape(8.dp)).padding(horizontal = 12.dp, vertical = 8.dp),
+    Arrangement.spacedBy(2.dp),
+) {
+    text.lines().forEach { Label(it, 12, color = Color.White.copy(alpha = .92f), weight = 600, line = 1.2f, maxLines = 2) }
 }
 
 @Composable
@@ -96,8 +105,8 @@ private fun Bar(m: PlayerModel) = Column(
                 val tint = if (on) Ground else Color.White
                 when (i) {
                     0 -> Icon(if (m.playing) PAUSE else PLAY, tint)
-                    1 -> Label("-10", 16, color = tint, weight = 700)
-                    2 -> Label("+10", 16, color = tint, weight = 700)
+                    1 -> Label("-${m.skipSeconds}", 16, color = tint, weight = 700)
+                    2 -> Label("+${m.skipSeconds}", 16, color = tint, weight = 700)
                     3 -> Icon(CAPTIONS, tint)
                     else -> Icon(SLIDERS, tint)
                 }
@@ -128,14 +137,22 @@ private fun Panel(m: PlayerModel, page: Page, modifier: Modifier) {
                     pair.forEachIndexed { c, p -> Tile(p.title, m.current(p), m.item == r * 2 + c, Modifier.weight(1f)) }
                 }
             }
-            m.mainRows.forEachIndexed { i, name -> Item(name, m.item == m.tiles.size + i) { tint, on -> if (i == 0) Switch(m.subtitlesOn(), on) else Label("›", 20, color = tint) } }
+            m.mainRows.forEachIndexed { i, name ->
+                Item(name, m.item == m.tiles.size + i) { tint, on ->
+                    when (i) {
+                        0 -> Switch(m.subtitlesOn(), on)
+                        3 -> Switch(m.showStats, on)
+                        else -> Label("›", 20, color = tint)
+                    }
+                }
+            }
         } else {
             val options = m.options(page)
             if (options.isEmpty()) Label("This film has none.", 16, Modifier.padding(6.dp), color = Soft)
             val list = rememberLazyListState((m.item - 3).coerceAtLeast(0))
             LaunchedEffect(m.item) { list.animateScrollToItem((m.item - 3).coerceAtLeast(0)) }
             LazyColumn(Modifier.heightIn(max = 252.dp), list, userScrollEnabled = false) {
-                itemsIndexed(options) { i, o -> Item(o.label, m.item == i) { tint, _ -> if (o.selected) Label("✓", 18, color = tint, weight = 700) } }
+                itemsIndexed(options) { i, o -> Item(o.label, m.item == i) { tint, _ -> if (o.selected) Box(Modifier.size(8.dp).background(tint, CircleShape)) } }
             }
         }
     }

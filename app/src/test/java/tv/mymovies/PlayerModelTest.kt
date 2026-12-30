@@ -11,10 +11,12 @@ import com.sun.net.httpserver.HttpServer
 class FakeControls : Controls {
     val log = mutableListOf<String>()
     var subs = 0
+    var stats = false
     override fun togglePlay() { log += "toggle" }
     override fun seekTo(seconds: Double) { log += "seek ${seconds.toInt()}" }
     override fun subtitlesOn() = subs > 0
     override fun toggleSubtitles() { subs = if (subs > 0) 0 else 1 }
+    override fun toggleShowStats() { stats = !stats; log += "stats" }
     override fun options(page: Page) = when (page) {
         Page.SUBTITLES -> listOf("Off", "English", "Spanish", "French").mapIndexed { i, n -> Option(n, subs == i) { subs = i } }
         Page.QUALITY -> listOf(Option("Auto", true) {}, Option("4K", false) {}, Option("1080p", false) {})
@@ -44,6 +46,38 @@ class PlayerModelTest {
         press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER); assertEquals(Page.STYLE, m.page)
         press(KEYCODE_BACK, KEYCODE_BACK); assertNull(m.page)
         assertTrue(m.key(KEYCODE_BACK)); assertFalse(m.bar); assertFalse(m.key(KEYCODE_BACK))
+    }
+
+    @Test fun opensSourceAndUsesThePagesSkipSize() {
+        m.skipSeconds = 30
+        assertEquals("Forward 30 seconds", m.buttons[2])
+        press(KEYCODE_DPAD_RIGHT)
+        assertEquals(listOf("seek 130"), c.log)
+        press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN); repeat(4) { press(KEYCODE_DPAD_RIGHT) }
+        press(KEYCODE_DPAD_CENTER); assertEquals(Page.MAIN, m.page)
+        repeat(4) { press(KEYCODE_DPAD_DOWN) }
+        press(KEYCODE_DPAD_CENTER); assertEquals(Page.SOURCE, m.page)
+        press(KEYCODE_BACK, KEYCODE_BACK); assertNull(m.page)
+    }
+
+    @Test fun focusMovesToTheSelectedOption() {
+        press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN); repeat(4) { press(KEYCODE_DPAD_RIGHT) }
+        press(KEYCODE_DPAD_CENTER, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER)
+        assertEquals(Page.SUBTITLES, m.page)
+        press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER)
+        assertEquals(2, m.item)
+        c.subs = 0
+        m.focusCurrent()
+        assertEquals(0, m.item)
+    }
+
+    @Test fun togglesLiveStatsFromSettings() {
+        press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN); repeat(4) { press(KEYCODE_DPAD_RIGHT) }
+        press(KEYCODE_DPAD_CENTER); assertEquals(Page.MAIN, m.page)
+        repeat(6) { press(KEYCODE_DPAD_DOWN) }
+        press(KEYCODE_DPAD_CENTER)
+        assertTrue(c.stats)
+        press(KEYCODE_BACK); assertNull(m.page)
     }
 
     @Test fun recognisesWhatTheServerSends() {

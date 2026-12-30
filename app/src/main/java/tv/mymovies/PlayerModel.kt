@@ -8,7 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 class Option(val label: String, val selected: Boolean, val choose: () -> Unit)
-enum class Page(val title: String) { MAIN("Settings"), QUALITY("Quality"), AUDIO("Audio"), SUBTITLES("Subtitles"), SPEED("Speed"), STYLE("Subtitle settings") }
+enum class Page(val title: String) { MAIN("Settings"), QUALITY("Quality"), AUDIO("Audio"), SUBTITLES("Subtitles"), SPEED("Speed"), STYLE("Subtitle settings"), SOURCE("Source") }
 
 /** What the menus need from the real player. */
 interface Controls {
@@ -17,6 +17,7 @@ interface Controls {
     fun options(page: Page): List<Option>
     fun subtitlesOn(): Boolean
     fun toggleSubtitles()
+    fun toggleShowStats()
 }
 
 /** Player screen state and what each remote button does. */
@@ -47,14 +48,27 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
         private set
     /** Bumped when tracks change, so open menus redraw. */
     var tracks by mutableIntStateOf(0)
+    /** The page's own skip size (playback setting); 10 by default. */
+    var skipSeconds by mutableIntStateOf(10)
+    /** Live stats overlay state, mirrored from the saved setting. */
+    var showStats by mutableStateOf(false)
+    var stats by mutableStateOf("")
 
-    val buttons = listOf("Play", "Back 10 seconds", "Forward 10 seconds", "Subtitles", "Settings")
+    val buttons get() = listOf("Play", "Back $skipSeconds seconds", "Forward $skipSeconds seconds", "Subtitles", "Settings")
     val tiles = listOf(Page.QUALITY, Page.AUDIO, Page.SUBTITLES, Page.SPEED)
-    val mainRows get() = listOf("Enable subtitles", "Subtitle settings")
+    val mainRows get() = listOf("Enable subtitles", "Subtitle settings", "Source", "Show live stats")
 
     fun options(p: Page) = controls.options(p)
     fun current(p: Page) = options(p).firstOrNull { it.selected }?.label ?: "None"
     fun subtitlesOn() = controls.subtitlesOn()
+
+    /** After the page picks a different option (for example automatic source failover), follow it. */
+    fun focusCurrent() {
+        val p = page ?: return
+        if (p == Page.MAIN) return
+        val i = options(p).indexOfFirst { it.selected }
+        if (i >= 0) item = i
+    }
 
     fun hideBar() { if (page == null) { bar = false; focus = Focus.TIMELINE } }
 
@@ -66,8 +80,8 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
             KEYCODE_MEDIA_PLAY_PAUSE -> { if (repeat == 0) toggle(); return true }
             KEYCODE_MEDIA_PLAY -> { if (!playing) toggle(); return true }
             KEYCODE_MEDIA_PAUSE -> { if (playing) toggle(); return true }
-            KEYCODE_MEDIA_REWIND -> { skip(-PlayerLogic.skipStep(repeat)); return true }
-            KEYCODE_MEDIA_FAST_FORWARD -> { skip(PlayerLogic.skipStep(repeat)); return true }
+            KEYCODE_MEDIA_REWIND -> { skip(-PlayerLogic.skipStep(repeat, skipSeconds)); return true }
+            KEYCODE_MEDIA_FAST_FORWARD -> { skip(PlayerLogic.skipStep(repeat, skipSeconds)); return true }
             KEYCODE_CAPTIONS -> { open(Page.SUBTITLES); return true }
             KEYCODE_MENU, KEYCODE_SETTINGS -> { open(Page.MAIN); return true }
         }
@@ -99,14 +113,14 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
     private fun barKey(code: Int, repeat: Int): Boolean {
         val onButtons = bar && focus == Focus.BUTTONS
         when (code) {
-            KEYCODE_DPAD_LEFT -> if (onButtons) button = (button - 1).coerceAtLeast(0) else skip(-PlayerLogic.skipStep(repeat))
-            KEYCODE_DPAD_RIGHT -> if (onButtons) button = (button + 1).coerceAtMost(buttons.lastIndex) else skip(PlayerLogic.skipStep(repeat))
+            KEYCODE_DPAD_LEFT -> if (onButtons) button = (button - 1).coerceAtLeast(0) else skip(-PlayerLogic.skipStep(repeat, skipSeconds))
+            KEYCODE_DPAD_RIGHT -> if (onButtons) button = (button + 1).coerceAtMost(buttons.lastIndex) else skip(PlayerLogic.skipStep(repeat, skipSeconds))
             KEYCODE_DPAD_DOWN -> if (bar && focus == Focus.TIMELINE) { focus = Focus.BUTTONS; button = 0 } else bar = true
             KEYCODE_DPAD_UP -> if (onButtons) focus = Focus.TIMELINE else bar = true
             KEYCODE_DPAD_CENTER, KEYCODE_ENTER -> if (repeat == 0) if (!onButtons) toggle() else when (button) {
                 0 -> toggle()
-                1 -> skip(-10)
-                2 -> skip(10)
+                1 -> skip(-skipSeconds)
+                2 -> skip(skipSeconds)
                 3 -> open(Page.SUBTITLES)
                 4 -> open(Page.MAIN)
             }
@@ -128,11 +142,16 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
                 p != Page.MAIN -> options(p).getOrNull(item)?.choose?.invoke()
                 item < grid -> open(tiles[item])
                 item == grid -> controls.toggleSubtitles()
-                else -> open(Page.STYLE)
+                item == grid + 1 -> open(Page.STYLE)
+                item == grid + 2 -> open(Page.SOURCE)
+                item == grid + 3 -> controls.toggleShowStats()
             }
             KEYCODE_BACK -> if (repeat == 0) {
                 if (p == Page.MAIN) page = null
-                else { page = Page.MAIN; item = if (p == Page.STYLE) tiles.size + 1 else tiles.indexOf(p) }
+                else {
+                    page = Page.MAIN
+                    item = when (p) { Page.STYLE -> grid + 1; Page.SOURCE -> grid + 2; else -> tiles.indexOf(p) }
+                }
             }
             else -> return false
         }

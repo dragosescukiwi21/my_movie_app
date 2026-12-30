@@ -37,12 +37,39 @@ class PlayerLogicTest {
         assertEquals(0f, PlayerLogic.standardRate(0f))
     }
 
+    @Test fun namesAudioDelayBothWays() {
+        assertEquals("Off", PlayerLogic.audioDelayLabel(0))
+        assertEquals("120 ms earlier", PlayerLogic.audioDelayLabel(120))
+        assertEquals("40 ms later", PlayerLogic.audioDelayLabel(-40))
+    }
+
     @Test fun skipGrowsWhileHeld() {
         assertEquals(listOf(10, 30, 60), listOf(0, 10, 40).map(PlayerLogic::skipStep))
+        assertEquals(listOf(5, 30, 60), listOf(0, 10, 40).map { PlayerLogic.skipStep(it, 5) })
+        assertEquals(listOf(30, 30, 60), listOf(0, 10, 40).map { PlayerLogic.skipStep(it, 30) })
     }
 
     @Test fun formatsTimes() {
         assertEquals("1:11:02", PlayerLogic.clock(4262.0))
         assertEquals("0:09", PlayerLogic.clock(9.7))
+    }
+
+    @Test fun addsAndReplacesPageParams() {
+        val params = linkedMapOf("autoplay" to "true", "title" to "false", "startAt" to "60")
+        assertEquals("https://vidora.ac/movie/1?autoplay=true&title=false&startAt=60",
+            PlayerLogic.withParams("https://vidora.ac/movie/1", params))
+        assertEquals("https://vidora.ac/movie/1?keep=1&startAt=120#x",
+            PlayerLogic.withParams("https://vidora.ac/movie/1?keep=1&startAt=60#x", mapOf("startAt" to "120")))
+        assertEquals("https://vidora.ac/movie/1?sub_file=https%3A%2F%2Fexample.com%2Fa.vtt",
+            PlayerLogic.withParams("https://vidora.ac/movie/1", mapOf("sub_file" to "https://example.com/a.vtt")))
+    }
+
+    @Test fun mergesPageProgressByTimeAndFinishes() {
+        assertEquals(PlayerLogic.ProgressChange.SAVE, PlayerLogic.progressChange(false, 0, 100.0, 1000.0, 50))
+        assertEquals(PlayerLogic.ProgressChange.IGNORE, PlayerLogic.progressChange(true, 100, 100.0, 1000.0, 50))
+        assertEquals(PlayerLogic.ProgressChange.SAVE, PlayerLogic.progressChange(true, 100, 200.0, 1000.0, 150))
+        assertEquals(PlayerLogic.ProgressChange.CLEAR, PlayerLogic.progressChange(true, 100, 970.0, 1000.0, 150))
+        assertEquals(PlayerLogic.ProgressChange.IGNORE, PlayerLogic.progressChange(false, 0, 10.0, 1000.0, 150))
+        assertEquals(PlayerLogic.ProgressChange.IGNORE, PlayerLogic.progressChange(false, 0, 100.0, 0.0, 150))
     }
 }

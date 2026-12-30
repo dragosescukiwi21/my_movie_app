@@ -22,10 +22,14 @@ class Store(context: Context) {
     var subtitleBox: Boolean
         get() = prefs.getBoolean("subtitleBox", false)
         set(v) = prefs.edit { putBoolean("subtitleBox", v) }
+    /** Last subtitle track label picked on the web player; "" when turned off, null if never chosen. */
+    var subtitleTrack: String?
+        get() = prefs.getString("subtitleTrack", null)
+        set(v) = prefs.edit { if (v == null) remove("subtitleTrack") else putString("subtitleTrack", v) }
 
-    /** How much earlier the web player plays the sound, to make up for the TV's own audio delay. 120 was measured on a Bravia VH21; kept to the menu's steps of 20. */
+    /** Signed delay for separate web audio, in ms: positive plays sound earlier, negative later. 120 is the default measured on a Bravia VH21. */
     var audioSyncMs: Int
-        get() = (prefs.getInt("audioSyncMs", 120) + 10) / 20 * 20
+        get() = Math.round(prefs.getInt("audioSyncMs", 120) / 20.0).toInt() * 20
         set(v) = prefs.edit { putInt("audioSyncMs", v) }
     /** Off by default: most TVs can't show 4K smoothly from a web page. */
     var web4k: Boolean
@@ -35,6 +39,10 @@ class Store(context: Context) {
     var webQuality: Int
         get() = prefs.getInt("webQuality", 0)
         set(v) = prefs.edit { putInt("webQuality", v) }
+    /** Show live speed, buffer and frame stats over the playing film. */
+    var showStats: Boolean
+        get() = prefs.getBoolean("showStats", false)
+        set(v) = prefs.edit { putBoolean("showStats", v) }
 
     /** A key typed in Settings wins over one built into the app. */
     var tmdbKey: String
@@ -48,11 +56,18 @@ class Store(context: Context) {
     var progress by mutableStateOf<List<Progress>>(emptyList())
         private set
 
-    init { reload() }
+    init {
+        // Older builds defaulted to 140 ms and wrote that default on first run; move it to today's 120 ms.
+        if (!prefs.getBoolean("audioSyncDefault120", false)) {
+            if (prefs.contains("audioSyncMs") && prefs.getInt("audioSyncMs", 120) == 140) prefs.edit { putInt("audioSyncMs", 120) }
+            prefs.edit { putBoolean("audioSyncDefault120", true) }
+        }
+        reload()
+    }
 
     fun reload() {
         myList = read("myList") { Movie.fromJson(it) }
-        progress = read("progress") { Progress(Movie.fromJson(it.getJSONObject("movie")), it.getDouble("position"), it.getDouble("duration")) }
+        progress = read("progress") { Progress(Movie.fromJson(it.getJSONObject("movie")), it.getDouble("position"), it.getDouble("duration"), it.optLong("updatedAt", 0L)) }
     }
 
     fun progressOf(id: Int) = progress.firstOrNull { it.movie.id == id }
@@ -65,14 +80,31 @@ class Store(context: Context) {
     fun saveProgress(m: Movie, position: Double, duration: Double) {
         if (duration <= 0 || position < 30) return
         val others = progress.filter { it.movie.id != m.id }
-        progress = if (position > duration * 0.95) others else (listOf(Progress(m, position, duration)) + others).take(20)
-        write("progress", progress.map { JSONObject().put("movie", it.movie.toJson()).put("position", it.position).put("duration", it.duration) })
+        progress = if (position > duration * 0.95) others else (listOf(Progress(m, position, duration, System.currentTimeMillis())) + others).take(20)
+        writeProgress()
+    }
+
+    /** Takes progress from the page's own store when it is newer than ours. */
+    fun syncProgress(m: Movie, position: Double, duration: Double, updatedAt: Long) {
+        val old = progressOf(m.id)
+        when (PlayerLogic.progressChange(old != null, old?.updatedAt ?: 0L, position, duration, updatedAt)) {
+            PlayerLogic.ProgressChange.IGNORE -> return
+            PlayerLogic.ProgressChange.CLEAR -> clearProgress(m.id)
+            PlayerLogic.ProgressChange.SAVE -> {
+                val p = Progress(m, position, duration, updatedAt)
+                if (p == old) return
+                progress = (listOf(p) + progress.filter { it.movie.id != m.id }).take(20)
+                writeProgress()
+            }
+        }
     }
 
     fun clearProgress(id: Int) {
         progress = progress.filter { it.movie.id != id }
-        write("progress", progress.map { JSONObject().put("movie", it.movie.toJson()).put("position", it.position).put("duration", it.duration) })
+        writeProgress()
     }
+
+    private fun writeProgress() = write("progress", progress.map { JSONObject().put("movie", it.movie.toJson()).put("position", it.position).put("duration", it.duration).put("updatedAt", it.updatedAt) })
 
     private fun <T> read(name: String, parse: (JSONObject) -> T): List<T> = runCatching {
         JSONArray(library.getString(name, "[]")).let { a -> List(a.length()) { parse(a.getJSONObject(it)) } }

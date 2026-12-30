@@ -49,6 +49,20 @@ class PlayerLogicTest {
         assertEquals(listOf(30, 30, 60), listOf(0, 10, 40).map { PlayerLogic.skipStep(it, 30) })
     }
 
+    @Test fun retriesDropsButNotBadFiles() {
+        assertEquals(listOf(1_000L, 2_000L, 4_000L, null), (0..3).map { PlayerLogic.retryDelayMs(2001, it) })
+        assertEquals(listOf(500L, null), (0..1).map { PlayerLogic.retryDelayMs(4003, it) })
+        for (code in listOf(2004, 2005, 2007, 3003, 4005)) assertEquals(null, PlayerLogic.retryDelayMs(code, 0))
+    }
+
+    @Test fun backBufferLeavesRoomForHighBitrates() {
+        for (mb in listOf(192L, 256L, 384L, 512L, 1024L)) {
+            val m = PlayerLogic.memory(mb shl 20)
+            val behind = 80_000_000L / 8 * m.behindMs / 1000 // an 80 Mbps film
+            assertEquals("$mb MB heap", true, behind < m.bytes && m.bytes < (mb shl 20))
+        }
+    }
+
     @Test fun formatsTimes() {
         assertEquals("1:11:02", PlayerLogic.clock(4262.0))
         assertEquals("0:09", PlayerLogic.clock(9.7))

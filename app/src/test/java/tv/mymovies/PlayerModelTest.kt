@@ -17,6 +17,7 @@ class FakeControls : Controls {
     override fun subtitlesOn() = subs > 0
     override fun toggleSubtitles() { subs = if (subs > 0) 0 else 1 }
     override fun toggleShowStats() { stats = !stats; log += "stats" }
+    override fun retry() { log += "retry" }
     override fun options(page: Page) = when (page) {
         Page.SUBTITLES -> listOf("Off", "English", "Spanish", "French").mapIndexed { i, n -> Option(n, subs == i) { subs = i } }
         Page.QUALITY -> listOf(Option("Auto", true) {}, Option("4K", false) {}, Option("1080p", false) {})
@@ -78,6 +79,14 @@ class PlayerModelTest {
         press(KEYCODE_DPAD_CENTER)
         assertTrue(c.stats)
         press(KEYCODE_BACK); assertNull(m.page)
+    }
+
+    @Test fun retriesAfterAProblem() {
+        m.problem = Source.Problem("Playback stopped")
+        assertTrue(m.key(KEYCODE_DPAD_CENTER))
+        assertTrue(m.key(KEYCODE_DPAD_CENTER, 1))
+        assertFalse(m.key(KEYCODE_DPAD_RIGHT)); assertFalse(m.key(KEYCODE_BACK))
+        assertEquals(listOf("retry"), c.log)
     }
 
     @Test fun recognisesWhatTheServerSends() {

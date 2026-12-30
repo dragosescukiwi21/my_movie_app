@@ -38,9 +38,11 @@ import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.ui.CaptionStyleCompat
 import androidx.media3.ui.PlayerView
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -72,6 +74,14 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     private var statDropped = 0
     private var playedMs = 0L
     private var lastTick = 0L
+    /** Tries since the film last played well, and whether one is under way. */
+    private var retries = 0
+    private var recovering = false
+    private var healthyMs = 0L
+    /** Where a skip is heading, until the player has got there. */
+    private var pendingSeek: Double? = null
+    private var seekJob: Job? = null
+    private var seekAt = 0L
     private val netBytes = AtomicLong()
     private var statsUiAt = 0L
     private var statsUiBytes = -1L
@@ -96,11 +106,14 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         val http = DefaultHttpDataSource.Factory().setAllowCrossProtocolRedirects(true)
             .setDefaultRequestProperties(mapOf("Accept" to Source.ACCEPT))
             .setTransferListener(netListener)
+        val memory = PlayerLogic.memory(Runtime.getRuntime().maxMemory())
         player = ExoPlayer.Builder(this, DefaultRenderersFactory(this).setEnableDecoderFallback(true))
-            .setMediaSourceFactory(DefaultMediaSourceFactory(http))
+            // More tries than the default 3, which run while the buffer still plays.
+            .setMediaSourceFactory(DefaultMediaSourceFactory(http).setLoadErrorHandlingPolicy(DefaultLoadErrorHandlingPolicy(6)))
             // Start after one second of video, then keep up to two minutes ready against network dips.
-            // Keep 30 s behind in memory, so a short jump back plays again without reloading it.
-            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(30_000, 120_000, 1_000, 3_000).setBackBuffer(30_000, true).build())
+            // Loading resumes at one minute, and some of what was played stays so a short jump back doesn't reload.
+            .setLoadControl(DefaultLoadControl.Builder().setBufferDurationsMs(60_000, 120_000, 1_000, 3_000)
+                .setTargetBufferBytes(memory.bytes).setBackBuffer(memory.behindMs, true).build())
             // Let the screen match the film's frame rate where the TV offers a matching mode.
             .setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_ONLY_IF_SEAMLESS)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(), true)
@@ -123,8 +136,23 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or View.SYSTEM_UI_FLAG_FULLSCREEN or View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
 
-        lifecycleScope.launch { start(withContext(Dispatchers.IO) { Source.find(PlayerLogic.movieUrl(store.server, "${model.movie.id}")) }) }
+        open()
         lifecycleScope.launch { watch() }
+    }
+
+    private fun open() {
+        lifecycleScope.launch { start(withContext(Dispatchers.IO) { Source.find(PlayerLogic.movieUrl(store.server, "${model.movie.id}")) }) }
+    }
+
+    override fun retry() {
+        model.problem = null
+        retries = 0
+        val old = web
+        when {
+            old != null -> reopenPage(old)
+            player.mediaItemCount > 0 -> { player.prepare(); player.play() }
+            else -> open()
+        }
     }
 
     private fun start(source: Source) = when (source) {
@@ -195,12 +223,16 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         page = s
         val fps = s.optDouble("fps", 0.0)
         if (fps >= 5.0) noteFrameRate(fps.toFloat())
-        model.position = s.optDouble("pos", 0.0)
+        if (pendingSeek == null) model.position = s.optDouble("pos", 0.0)
         model.duration = s.optDouble("dur", 0.0)
         model.buffered = s.optDouble("buf", 0.0)
         model.playing = !s.optBoolean("paused")
         model.buffering = s.optBoolean("waiting")
-        if (s.optInt("total") > 0) model.started = true
+        // A slow page can start after "No video found"; drop the message once the film really plays.
+        if (model.problem != null && s.optInt("total") > 0 && model.playing && !model.buffering) model.problem = null
+        if (s.optInt("total") > 0 && model.problem == null) model.started = true
+        // Where Retry continues; a page that fails can report 0 first.
+        if (model.started && model.position > 1) resumeAt = model.position
         if (subsChanged || choicesChanged) model.tracks++
         if (s.optInt("src", -1) != oldSrc) model.focusCurrent()
         updateWebStats(s)
@@ -252,7 +284,11 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
             val now = SystemClock.elapsedRealtime()
             val dt = (now - lastTick).coerceIn(0, 1_000)
             lastTick = now
-            if (web == null && model.started && model.playing && !model.buffering) playedMs += dt
+            if (web == null && model.started && model.playing && !model.buffering) {
+                playedMs += dt
+                healthyMs += dt
+                if (healthyMs >= 30_000) retries = 0
+            }
             if (model.showStats && web == null && (statsUiAt == 0L || now - statsUiAt >= 700)) {
                 val bytes = netBytes.get()
                 val speed = if (statsUiBytes >= 0 && statsUiAt > 0) mbps(bytes - statsUiBytes, now - statsUiAt) else 0.0
@@ -262,7 +298,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
             }
             if (!model.started) continue
             if (web == null) {
-                model.position = player.currentPosition / 1000.0
+                if (pendingSeek == null) model.position = player.currentPosition / 1000.0
                 model.buffered = player.bufferedPosition / 1000.0
                 if (now - statsAt >= 10_000) logStats(now)
                 // Some files don't declare a frame rate; measure it from the rendered frames.
@@ -335,7 +371,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     override fun onEvents(player: Player, events: Player.Events) {
         model.playing = player.playWhenReady && player.playbackState != Player.STATE_ENDED
-        model.buffering = player.playbackState == Player.STATE_BUFFERING
+        model.buffering = recovering || player.playbackState == Player.STATE_BUFFERING
         model.duration = player.duration.let { if (it == C.TIME_UNSET) 0.0 else it / 1000.0 }
     }
 
@@ -351,6 +387,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     }
 
     override fun onPlaybackStateChanged(state: Int) {
+        if (state == Player.STATE_READY) recovering = false
         if (state == Player.STATE_ENDED) ended()
     }
 
@@ -362,9 +399,19 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     override fun onPlayerError(error: PlaybackException) {
         save()
+        healthyMs = 0
+        PlayerLogic.retryDelayMs(error.errorCode, retries)?.let { wait ->
+            retries++
+            recovering = true
+            Log.w(TAG, "${error.errorCodeName}, try $retries in $wait ms")
+            // Preparing again continues from the same place.
+            lifecycleScope.launch { delay(wait); player.prepare() }
+            return
+        }
+        recovering = false
         model.started = false
         model.problem = when (error.errorCode) {
-            in 2000..2999 -> Source.Problem("The connection to your server dropped", "Your place is saved. Open the film again to continue.")
+            in 2000..2999 -> Source.Problem("The connection to your server dropped", "Your place is saved.")
             in 3000..3999 -> Source.Problem("The app can't read this file", "MP4, MKV, WebM, HLS and DASH work.")
             in 4000..4999 -> Source.Problem("Your TV can't decode this video", "It may use a format this Bravia doesn't support (${error.errorCodeName}).")
             else -> Source.Problem("Playback stopped", error.errorCodeName)
@@ -374,7 +421,23 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     // Menus
 
     override fun togglePlay() { web?.let { return it.send("toggle") }; if (player.playWhenReady) player.pause() else player.play() }
-    override fun seekTo(seconds: Double) { web?.send("seek", seconds) ?: player.seekTo((seconds * 1000).toLong()) }
+
+    /** The first press skips at once. While more follow, only the last place is loaded, not every step on the way. */
+    override fun seekTo(seconds: Double) {
+        val now = SystemClock.elapsedRealtime()
+        val wait = if (now - seekAt < 400) 250L else 0L
+        seekAt = now
+        pendingSeek = seconds
+        seekJob?.cancel()
+        seekJob = lifecycleScope.launch {
+            delay(wait)
+            web?.send("seek", seconds) ?: player.seekTo((seconds * 1000).toLong())
+            // The page still reports the old place for a moment.
+            delay(400)
+            pendingSeek = null
+        }
+    }
+
     override fun subtitlesOn() = if (web != null) pageSubs().any { it.optBoolean("on") } else player.currentTracks.isTypeSelected(C.TRACK_TYPE_TEXT)
 
     override fun toggleShowStats() {

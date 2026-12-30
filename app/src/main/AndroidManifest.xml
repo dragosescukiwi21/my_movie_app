@@ -11,6 +11,7 @@
         android:banner="@drawable/banner"
         android:icon="@drawable/icon"
         android:label="My Movies"
+        android:largeHeap="true"
         android:theme="@style/App"
         android:usesCleartextTraffic="true">
 

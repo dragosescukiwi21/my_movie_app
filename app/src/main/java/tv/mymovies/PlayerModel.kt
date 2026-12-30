@@ -18,6 +18,8 @@ interface Controls {
     fun subtitlesOn(): Boolean
     fun toggleSubtitles()
     fun toggleShowStats()
+    /** Tries the film again after a problem, from the same place. */
+    fun retry()
 }
 
 /** Player screen state and what each remote button does. */
@@ -74,7 +76,11 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
 
     /** False lets the screen close. */
     fun key(code: Int, repeat: Int = 0): Boolean {
-        if (problem != null) return false
+        if (problem != null) {
+            if (code !in RETRY) return false
+            if (repeat == 0) controls.retry()
+            return true
+        }
         touched++
         when (code) {
             KEYCODE_MEDIA_PLAY_PAUSE -> { if (repeat == 0) toggle(); return true }
@@ -158,4 +164,7 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
         return true
     }
 
+    private companion object {
+        val RETRY = setOf(KEYCODE_DPAD_CENTER, KEYCODE_ENTER, KEYCODE_NUMPAD_ENTER, KEYCODE_MEDIA_PLAY, KEYCODE_MEDIA_PLAY_PAUSE)
+    }
 }

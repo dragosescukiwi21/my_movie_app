@@ -62,7 +62,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
                 if (r.isForMainFrame) fail(Source.Problem("Can't reach your server", "Check the server address and that the TV is on the same network."))
             }
             override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean {
-                fail(Source.Problem("Playback stopped", "The TV ran out of memory for this page. Open the film again to continue."))
+                fail(Source.Problem("Playback stopped", "The TV ran out of memory for this page. Your place is saved."))
                 return true
             }
         }
@@ -87,7 +87,8 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText().trim() } + "($config)", origin)
             Log.i(TAG, "Page: $url")
             Log.i(TAG, "${Build.MODEL} (${Build.DEVICE}) Android ${Build.VERSION.SDK_INT}, WebView ${WebViewCompat.getCurrentWebViewPackage(context)?.versionName}, $config")
-            postDelayed(noVideo, 25_000)
+            // Long enough for the page to try several sources; it reports a real dead end itself.
+            postDelayed(noVideo, 45_000)
             web.loadUrl(url)
         } else post { fail(Source.Problem("This TV's web player is too old", "Update Android System WebView in the Play Store.")) }
     }
@@ -197,7 +198,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     fun sendStyle(size: Float, box: Boolean) { styleSize = size; styleBox = box; postStyle() }
     private fun postStyle() { page?.postMessage(JSONObject().put("cmd", "style").put("size", styleSize.toDouble()).put("box", styleBox).toString()) }
     /** Where the page actually ended up, so a quality or sync change reloads the player, not the page that redirected to it. */
-    fun currentUrl() = web.url ?: url
+    fun currentUrl() = web.url?.takeIf { it.startsWith("http") } ?: url
     fun pause() { send("pause"); web.onPause() }
     fun resume() = web.onResume()
     fun release() { removeCallbacks(noVideo); removeAllViews(); web.destroy() }

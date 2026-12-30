@@ -78,6 +78,21 @@ object PlayerLogic {
             .minByOrNull { it.second }?.first ?: fps
     }
 
+    /** Bytes and seconds behind to keep in memory. Both share one budget, so a long back buffer would starve a high-bitrate film. */
+    class Memory(val bytes: Int, val behindMs: Int)
+    fun memory(heapBytes: Long) = Memory(
+        (heapBytes * 11 / 20).coerceIn(64L shl 20, 320L shl 20).toInt(),
+        if (heapBytes >= 400L shl 20) 20_000 else 10_000,
+    )
+
+    /** How long to wait before trying again after a playback error, or null to give up. Codes are Media3's PlaybackException ones. */
+    fun retryDelayMs(errorCode: Int, attempt: Int): Long? = when (errorCode) {
+        1003, 2000, 2001, 2002 -> listOf(1_000L, 2_000L, 4_000L).getOrNull(attempt)
+        // The decoder can be lost for a moment, for example when another app takes it.
+        4001, 4003, 4006 -> if (attempt == 0) 500L else null
+        else -> null
+    }
+
     /** Holding the button makes each step larger; the first step is the page's own skip size. */
     fun skipStep(repeatCount: Int, base: Int = 10): Int {
         val first = base.coerceIn(1, 120)

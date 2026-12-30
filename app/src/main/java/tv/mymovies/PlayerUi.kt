@@ -65,6 +65,10 @@ private fun Cover(m: PlayerModel) = Box(Modifier.fillMaxSize().background(Ground
         else {
             Label(p.title, 20, weight = 600)
             if (p.hint.isNotEmpty()) Label(p.hint, 16, color = Soft, maxLines = 3)
+            Box(
+                Modifier.padding(top = 10.dp).focusable(true, "Retry").height(40.dp).background(Color.White, CircleShape).padding(horizontal = 24.dp),
+                Alignment.Center,
+            ) { Label("Retry", 16, color = Ground, weight = 700) }
             Label("Press Back to return.", 16, color = Soft)
         }
     }

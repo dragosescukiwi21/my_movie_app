@@ -4,7 +4,7 @@
 ((config = {}) => {
   if (!window.TvBridge) return;
   const bridge = window.TvBridge;
-  let video = null, start = Number(config.start) || 0, drift = 0, sampled = 0, separateAudio = false, codec = '';
+  let video = null, start = Number(config.start) || 0, speed = 1, drift = 0, sampled = 0, separateAudio = false, codec = '';
   let levels = [], subsList = [], pendingSubs = [];
   let fps = 0, fpsStart = null, fpsRef = null, fpsTimer = 0;
 
@@ -13,7 +13,7 @@
     const css = `video::cue { color: #fff !important; font-family: sans-serif; font-size: ${((size ?? 0.053) * 100).toFixed(2)}vh !important; ` +
       `background-color: ${box ? 'rgba(0,0,0,.7)' : 'transparent'} !important; ${box ? '' : 'text-shadow: 0 0 2px #000, 0 0 2px #000 !important;'} } ` +
       // Keep the subtitles a little way off the bottom edge of the screen.
-      `video::-webkit-media-text-track-container { transform: translateY(-5vh) !important; }`;
+      `video::-webkit-media-text-track-container { transform: translateY(-10vh) !important; }`;
     const put = () => {
       let el = document.getElementById('tv-cue-style');
       if (!el) { el = document.createElement('style'); el.id = 'tv-cue-style'; (document.head || document.documentElement).appendChild(el); }
@@ -211,7 +211,14 @@
     }
     return null;
   };
-  const choices = () => {
+  // Looking through the page is slow, so while the film plays do it once a second, or less if nothing was found.
+  let lastChoices = null, choicesAt = -Infinity;
+  const choices = (fresh) => {
+    if (!fresh && performance.now() - choicesAt < (lastChoices ? 1000 : 3000)) return lastChoices;
+    choicesAt = performance.now();
+    return (lastChoices = readChoices());
+  };
+  const readChoices = () => {
     const p = playerProps();
     if (!p) return null;
     const srcs = (p.sources || []).map((x, i) => (typeof x === 'string' && x ? x : `Source ${i + 1}`));
@@ -266,12 +273,14 @@
       return { length: r.length, start: (i) => at(r.start(i)), end: (i) => r.end(i) + by(b) };
     });
     SourceBuffer.prototype.remove = function (from, to) {
-      // Keep the last 30 s of sound and picture in memory, so a short jump back plays from the buffer.
-      if (video && Number.isFinite(video.currentTime)) {
-        const keep = video.currentTime - 30;
-        if (to <= keep) return;
-        if (from < keep) from = keep;
-        if (to <= from + 0.05) return;
+      // When the page clears what was already played, keep the last 30 s so a short jump back plays from the buffer.
+      if (video && to <= video.currentTime) {
+        to = Math.min(to, video.currentTime - 30);
+        if (to <= from) {
+          // Nothing to clear, but the page waits for these events before it adds any more video.
+          setTimeout(() => { for (const n of ['updatestart', 'update', 'updateend']) this.dispatchEvent(new Event(n)); });
+          return;
+        }
       }
       const shift = by(this), f = Math.max(0, from - shift);
       return remove.call(this, f, shift ? Math.max(f + 0.001, to - shift) : to);
@@ -279,7 +288,8 @@
     MediaSource.prototype.addSourceBuffer = function (type) {
       const b = add.call(this, type);
       if (/^video\//i.test(type)) codec = /codecs="?([^"]*)/i.exec(type)?.[1] ?? type;
-      if (/^audio\//i.test(type)) { separateAudio = true; audio.add(b); if (config.sync) b.timestampOffset = 0; }
+      if (/^audio\//i.test(type)) { audio.add(b); if (config.sync) b.timestampOffset = 0; }
+      separateAudio = [...this.sourceBuffers].some((x) => audio.has(x));
       return b;
     };
   }
@@ -290,6 +300,7 @@
     // SRT uses a comma before the milliseconds; VTT uses a dot.
     return 'WEBVTT\n\n' + text.replace(/\r+/g, '').replace(/(\d{2}:\d{2}:\d{2}),(\d{3})/g, '$1.$2');
   };
+  const subFiles = new Map(); // each added TextTrack, with its file and <track>
   const addSubs = (list) => {
     const items = (Array.isArray(list) ? list : []).map((s) => ({
       label: s.label || s.language || s.lang || 'Subtitles',
@@ -300,31 +311,38 @@
     subsList = items;
     if (!video) { pendingSubs = items; return; }
     for (const s of items) {
-      if ([...video.textTracks].some((t) => t._tvSub && t.label === s.label)) continue;
+      if ([...video.textTracks].some((t) => subFiles.has(t) && t.label === s.label)) continue;
       const t = document.createElement('track');
       t.kind = 'subtitles'; t.label = s.label; t.srclang = String(s.lang).slice(0, 2) || 'und';
-      t._tvSub = true;
       video.appendChild(t);
-      if (t.track) t.track.mode = 'disabled';
-      // The page's files are often SRT; the browser only renders VTT, so convert and use a Blob.
-      fetch(s.url).then((r) => r.text()).then((text) => {
-        t.src = URL.createObjectURL(new Blob([toVtt(text)], { type: 'text/vtt' }));
-      }).catch(() => { t.src = s.url; });
+      t.track.mode = 'disabled';
+      subFiles.set(t.track, { url: s.url, el: t });
     }
     if (subPick !== null) setSub(subPick);
+  };
+  // Loaded only when picked: a film can list dozens of files, which would compete with the start of the video.
+  const loadSub = (track) => {
+    const s = subFiles.get(track);
+    if (!s || s.loaded) return;
+    s.loaded = true;
+    // The page's files are often SRT; the browser only renders VTT, so convert and use a Blob.
+    fetch(s.url).then((r) => { if (!r.ok) throw r.status; return r.text(); }).then((text) => {
+      s.el.src = URL.createObjectURL(new Blob([toVtt(text)], { type: 'text/vtt' }));
+    }).catch(() => { s.el.src = s.url; });
   };
 
   // Only the tracks this app added are offered; the page/hls.js may add their own labelled tracks too.
   // The app owns subtitle display, so exactly one of its tracks can be on at once and foreign ones stay off.
   let subPick = null;
-  const ourSubs = () => (video ? [...video.textTracks].filter((t) => t._tvSub) : []);
+  const ourSubs = () => (video ? [...video.textTracks].filter((t) => subFiles.has(t)) : []);
   const setSub = (n) => {
     if (!video) return;
     const ours = ourSubs();
     subPick = n >= 0 && n < ours.length ? n : -1;
     const pick = subPick >= 0 ? ours[subPick] : null;
+    if (pick) loadSub(pick);
     for (const t of [...video.textTracks]) {
-      if (t._tvSub) t.mode = t === pick ? 'showing' : 'disabled';
+      if (subFiles.has(t)) t.mode = t === pick ? 'showing' : 'disabled';
       else if (t.kind !== 'metadata' && t.kind !== 'chapters') t.mode = 'disabled';
     }
   };
@@ -337,7 +355,7 @@
     }
     if (pick && pick.mode !== 'showing') pick.mode = 'showing';
     for (const t of [...video.textTracks]) {
-      if (!t._tvSub && t.kind !== 'metadata' && t.kind !== 'chapters' && t.mode === 'showing') t.mode = 'disabled';
+      if (!subFiles.has(t) && t.kind !== 'metadata' && t.kind !== 'chapters' && t.mode === 'showing') t.mode = 'disabled';
     }
   };
   const maybeSubs = (v) => {
@@ -414,7 +432,7 @@
     }
   };
 
-  const report = () => {
+  const report = (fresh = true) => {
     enforceSubs();
     const q = video.getVideoPlaybackQuality(), b = video.buffered;
     let end = 0;
@@ -424,11 +442,11 @@
       paused: video.paused, ended: video.ended, waiting: !video.paused && video.readyState < 3,
       w: video.videoWidth, h: video.videoHeight, speed: video.playbackRate, error: video.error ? video.error.code : 0,
       // Only the tracks the app added; the page may add its own tracks as well.
-      subs: [...video.textTracks].filter((t) => t._tvSub).map((t) => ({ label: t.label, lang: t.language, on: t.mode === 'showing' })),
+      subs: ourSubs().map((t) => ({ label: t.label, lang: t.language, on: t.mode === 'showing' })),
       levels, full: !!document.fullscreenElement, dropped: q.droppedVideoFrames, total: q.totalVideoFrames, fps: Math.round(fps * 1000) / 1000,
       drift: Math.round(drift * 1000), separateAudio, codec, bytes: netBytes, mbps: Math.round(netMbps() * 10) / 10,
     };
-    const ch = choices();
+    const ch = choices(fresh);
     if (ch) Object.assign(state, ch);
     bridge.postMessage(JSON.stringify(state));
   };
@@ -442,11 +460,16 @@
 
   const onMedia = (e) => {
     if (!(e.target instanceof HTMLVideoElement)) return;
-    if (e.type === 'loadedmetadata' && e.target !== video) {
-      video = e.target;
-      video.controls = false;
-      if (subsList.length) addSubs(subsList); else if (pendingSubs.length) { addSubs(pendingSubs); pendingSubs = []; }
-      if (subPick !== null) setSub(subPick);
+    if (e.type === 'loadedmetadata') {
+      const isNew = e.target !== video;
+      if (isNew) {
+        video = e.target;
+        video.controls = false;
+        if (subsList.length) addSubs(subsList); else if (pendingSubs.length) { addSubs(pendingSubs); pendingSubs = []; }
+        if (subPick !== null) setSub(subPick);
+      }
+      // Another source starts at normal speed.
+      if (speed !== 1) video.playbackRate = speed;
       // The page resumes from its own saved place on loadedmetadata; the app's place must win. Apply ours
       // now and again just after the page's own handler has run.
       const seekStart = () => {
@@ -456,23 +479,26 @@
       };
       seekStart();
       setTimeout(seekStart, 0);
-      video.play().catch(() => {});
-      sampleFps();
+      if (isNew) { video.play().catch(() => {}); sampleFps(); }
     }
     if (e.target !== video) return;
+    // Remember the place, so switching source or recovering continues here and not where the film was opened.
+    if ((e.type === 'timeupdate' || e.type === 'seeked') && video.readyState >= 2 && !video.seeking) start = video.currentTime;
+    // Downloads only matter here while nothing else reports: paused or waiting for data.
+    if (e.type === 'progress' && !video.paused && video.readyState >= 3) return;
     if (video.controls) video.controls = false;
     if (e.type === 'seeking' || e.type === 'seeked') fpsStart = null;
     sample();
-    report();
+    report(e.type !== 'timeupdate' && e.type !== 'progress');
   };
-  for (const n of ['loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'seeked', 'timeupdate', 'ratechange', 'ended', 'error']) addEventListener(n, onMedia, true);
+  for (const n of ['loadedmetadata', 'play', 'playing', 'pause', 'waiting', 'seeked', 'timeupdate', 'progress', 'ratechange', 'ended', 'error']) addEventListener(n, onMedia, true);
 
   // Browsers only allow fullscreen after a real tap. The app sends one; the page itself never sees a click,
   // so its own player can't toggle play/pause behind the app's controls.
   for (const n of ['pointerdown', 'pointerup', 'mousedown', 'mouseup', 'touchstart', 'touchend', 'click']) addEventListener(n, (e) => {
     if (!video || internalClick) return;
     e.stopImmediatePropagation();
-    if (n === 'click') { e.preventDefault(); if (!document.fullscreenElement) video.requestFullscreen().then(report, () => {}); }
+    if (n === 'click') { e.preventDefault(); if (!document.fullscreenElement) video.requestFullscreen().then(() => report(), () => {}); }
   }, true);
 
   bridge.onmessage = (e) => {
@@ -489,7 +515,7 @@
     if (m.cmd === 'toggle') { if (video.paused) video.play().catch(() => {}); else video.pause(); bridge.postMessage(JSON.stringify({ debug: `toggle -> paused=${video.paused}` })); }
     if (m.cmd === 'pause') video.pause();
     if (m.cmd === 'seek') video.currentTime = m.to;
-    if (m.cmd === 'speed') video.playbackRate = m.to;
+    if (m.cmd === 'speed') video.playbackRate = speed = m.to;
     if (m.cmd === 'subs') { setSub(m.to); report(); }
   };
   bridge.postMessage('{"ready":true}');

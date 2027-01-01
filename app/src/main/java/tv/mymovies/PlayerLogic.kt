@@ -48,6 +48,20 @@ object PlayerLogic {
         return host(url)?.let { it == home || it.endsWith(".$home") } == true
     }
 
+    private val TRACKERS = setOf(
+        "google-analytics.com", "googletagmanager.com", "googletagservices.com", "googlesyndication.com", "googleadservices.com", "doubleclick.net",
+        "adservice.google.com", "connect.facebook.net", "amazon-adsystem.com", "scorecardresearch.com", "quantserve.com", "hotjar.com", "clarity.ms",
+        "cloudflareinsights.com", "mc.yandex.ru", "histats.com", "whos.amung.us", "mixpanel.com", "segment.io", "popads.net", "popcash.net",
+        "propellerads.com", "adsterra.com", "exoclick.com", "juicyads.com", "hilltopads.net", "taboola.com", "outbrain.com", "criteo.com", "adnxs.com",
+    )
+
+    /** True for well-known ad and visitor-counting services, and their subdomains. None of them serve films. */
+    fun isTracker(host: String?): Boolean {
+        var h = host?.lowercase() ?: return false
+        while (h !in TRACKERS) h = h.substringAfter('.', "").ifEmpty { return false }
+        return true
+    }
+
     fun quality(width: Int, height: Int): String = when {
         width <= 0 && height <= 0 -> "Original"
         width >= 3200 || height >= 1800 -> "4K"
@@ -68,6 +82,10 @@ object PlayerLogic {
         ms > 0 -> "$ms ms earlier"
         else -> "${-ms} ms later"
     }
+
+    /** Signed subtitle delay in ms: positive shows the lines later, negative earlier. */
+    fun subtitleDelayLabel(ms: Int): String =
+        if (ms == 0) "Off" else "${(kotlin.math.abs(ms) / 1000.0).toBigDecimal().stripTrailingZeros().toPlainString()} s ${if (ms > 0) "later" else "earlier"}"
 
     /** Snaps a declared or measured frame rate to the nearest standard one (23.976, 24, 25, 30, 50, 60). */
     fun standardRate(fps: Float): Float = when {

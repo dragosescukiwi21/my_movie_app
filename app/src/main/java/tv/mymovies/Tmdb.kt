@@ -85,7 +85,7 @@ class Tmdb(private val key: () -> String, private val movieUrl: (Int) -> String)
 
     override suspend fun onServer(id: Int) = withContext(Dispatchers.IO) {
         try {
-            http.newCall(Request.Builder().url(movieUrl(id)).header("Accept", Source.ACCEPT).header("Range", "bytes=0-").build()).execute().use { it.code != 404 && it.code != 410 }
+            Source.find(movieUrl(id)) != Source.MISSING
         } catch (e: Exception) {
             true // unreachable or odd address: let the player show the real problem
         }

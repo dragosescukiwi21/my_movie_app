@@ -57,7 +57,8 @@ class PlayerModelTest {
         press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN); repeat(4) { press(KEYCODE_DPAD_RIGHT) }
         press(KEYCODE_DPAD_CENTER); assertEquals(Page.MAIN, m.page)
         repeat(4) { press(KEYCODE_DPAD_DOWN) }
-        press(KEYCODE_DPAD_CENTER); assertEquals(Page.SOURCE, m.page)
+        press(KEYCODE_DPAD_CENTER); assertEquals(Page.SUBTITLE_DELAY, m.page)
+        press(KEYCODE_BACK, KEYCODE_DPAD_DOWN, KEYCODE_DPAD_CENTER); assertEquals(Page.SOURCE, m.page)
         press(KEYCODE_BACK, KEYCODE_BACK); assertNull(m.page)
     }
 
@@ -75,7 +76,7 @@ class PlayerModelTest {
     @Test fun togglesLiveStatsFromSettings() {
         press(KEYCODE_DPAD_DOWN, KEYCODE_DPAD_DOWN); repeat(4) { press(KEYCODE_DPAD_RIGHT) }
         press(KEYCODE_DPAD_CENTER); assertEquals(Page.MAIN, m.page)
-        repeat(6) { press(KEYCODE_DPAD_DOWN) }
+        repeat(7) { press(KEYCODE_DPAD_DOWN) }
         press(KEYCODE_DPAD_CENTER)
         assertTrue(c.stats)
         press(KEYCODE_BACK); assertNull(m.page)

@@ -8,7 +8,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 
 class Option(val label: String, val selected: Boolean, val choose: () -> Unit)
-enum class Page(val title: String) { MAIN("Settings"), QUALITY("Quality"), AUDIO("Audio"), SUBTITLES("Subtitles"), SPEED("Speed"), STYLE("Subtitle settings"), SOURCE("Source") }
+enum class Page(val title: String) { MAIN("Settings"), QUALITY("Quality"), AUDIO("Audio"), SUBTITLES("Subtitles"), SPEED("Speed"), STYLE("Subtitle settings"), SUBTITLE_DELAY("Subtitle delay"), SOURCE("Source") }
 
 /** What the menus need from the real player. */
 interface Controls {
@@ -58,7 +58,7 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
 
     val buttons get() = listOf("Play", "Back $skipSeconds seconds", "Forward $skipSeconds seconds", "Subtitles", "Settings")
     val tiles = listOf(Page.QUALITY, Page.AUDIO, Page.SUBTITLES, Page.SPEED)
-    val mainRows get() = listOf("Enable subtitles", "Subtitle settings", "Source", "Show live stats")
+    val mainRows get() = listOf("Enable subtitles", "Subtitle settings", "Subtitle delay", "Source", "Show live stats")
 
     fun options(p: Page) = controls.options(p)
     fun current(p: Page) = options(p).firstOrNull { it.selected }?.label ?: "None"
@@ -149,14 +149,15 @@ class PlayerModel(val movie: Movie, private val controls: Controls) {
                 item < grid -> open(tiles[item])
                 item == grid -> controls.toggleSubtitles()
                 item == grid + 1 -> open(Page.STYLE)
-                item == grid + 2 -> open(Page.SOURCE)
-                item == grid + 3 -> controls.toggleShowStats()
+                item == grid + 2 -> open(Page.SUBTITLE_DELAY)
+                item == grid + 3 -> open(Page.SOURCE)
+                item == grid + 4 -> controls.toggleShowStats()
             }
             KEYCODE_BACK -> if (repeat == 0) {
                 if (p == Page.MAIN) page = null
                 else {
                     page = Page.MAIN
-                    item = when (p) { Page.STYLE -> grid + 1; Page.SOURCE -> grid + 2; else -> tiles.indexOf(p) }
+                    item = when (p) { Page.STYLE -> tiles.size + 1; Page.SUBTITLE_DELAY -> tiles.size + 2; Page.SOURCE -> tiles.size + 3; else -> tiles.indexOf(p) }
                 }
             }
             else -> return false

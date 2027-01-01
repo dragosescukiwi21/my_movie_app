@@ -6,7 +6,10 @@ import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.compose.runtime.snapshotFlow
 import androidx.lifecycle.lifecycleScope
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
     private lateinit var model: AppModel
@@ -20,6 +23,8 @@ class MainActivity : ComponentActivity() {
             startActivity(PlayerActivity.intent(this, movie, start))
         }
         setContent { App(model) }
+        // A film's page is the last stop before the player.
+        lifecycleScope.launch { snapshotFlow { model.spot.screen is Screen.Detail }.first { it }; WebFilm.warmUp(this@MainActivity) }
     }
 
     override fun onResume() {

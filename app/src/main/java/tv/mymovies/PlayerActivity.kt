@@ -189,6 +189,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
             onProgress = { pos, dur, at -> if (gen == generation && !finished) store.syncProgress(model.movie, pos, dur, at) },
             onSettings = { s -> if (gen == generation) onSettings(s) },
             movieId = model.movie.id,
+            subtitleDelayMs = store.subtitleDelayMs(model.movie.id),
         ).also { root.addView(it, 0) }
     }
 
@@ -201,7 +202,7 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         return PlayerLogic.withParams(url, params)
     }
 
-    /** Sync and quality apply as the film loads, so changing them loads it again at the same place. */
+    /** Quality applies as the film loads, so changing it loads it again at the same place. */
     private fun reopenPage(old: WebFilm) {
         if (model.started) resumeAt = model.position
         save()
@@ -215,11 +216,11 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
 
     private fun onPage(s: JSONObject) {
         if (finished) return
-        val subsChanged = "${s.optJSONArray("subs")}" != "${page.optJSONArray("subs")}"
+        val subsChanged = s.optJSONArray("subs") !== page.optJSONArray("subs")
         val oldSrc = page.optInt("src", -1)
         val choicesChanged = s.optInt("src", -1) != oldSrc ||
-            "${s.optJSONArray("srcs")}" != "${page.optJSONArray("srcs")}" ||
-            "${s.optJSONArray("srcBad")}" != "${page.optJSONArray("srcBad")}"
+            s.optJSONArray("srcs") !== page.optJSONArray("srcs") ||
+            s.optJSONArray("srcBad") !== page.optJSONArray("srcBad")
         page = s
         val fps = s.optDouble("fps", 0.0)
         if (fps >= 5.0) noteFrameRate(fps.toFloat())
@@ -331,14 +332,15 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         val total = s.optInt("total")
         val pct = if (total > 0) dropped * 100.0 / total else 0.0
         val ahead = (s.optDouble("buf") - s.optDouble("pos")).coerceAtLeast(0.0)
-        val separate = s.optBoolean("separateAudio")
+        val movable = s.optString("audio").isNotEmpty()
         val codec = s.optString("codec")
         val lines = mutableListOf(
             "Page • $src • ${s.optInt("w")}x${s.optInt("h")} • ${one(s.optDouble("fps"))} fps" + (if (codec.isNotEmpty()) " • $codec" else ""),
-            "Speed ${one(speed)} Mbps" + (if (separate) " • audio ${PlayerLogic.audioDelayLabel(store.audioSyncMs)}" else ""),
+            "Speed ${one(speed)} Mbps" + (if (movable) " • audio ${PlayerLogic.audioDelayLabel(store.audioSyncMs)}" else ""),
             "Buffer ${one(ahead)} s ahead • dropped $dropped/$total (${one(pct)}%)",
         )
-        if (showing.isNotEmpty()) lines += "Subtitles $showing"
+        lines += "Blocked ${s.optInt("blocked")} ad/tracker requests, ${s.optInt("resumes")} resumes by the page"
+        if (showing.isNotEmpty()) lines += "Subtitles $showing • delay ${PlayerLogic.subtitleDelayLabel(store.subtitleDelayMs(model.movie.id))}"
         model.stats = lines.joinToString("\n")
         statsUiAt = now
     }
@@ -488,10 +490,10 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
             }
         }
         Page.AUDIO -> when {
-            !page.optBoolean("separateAudio") -> listOf(Option("Original", true) {})
+            page.optString("audio").isEmpty() -> listOf(Option("Original", true) {})
             else -> AUDIO_SYNC.map { ms ->
                 Option(PlayerLogic.audioDelayLabel(ms), store.audioSyncMs == ms) {
-                    if (store.audioSyncMs != ms) { store.audioSyncMs = ms; reopenPage(web) }
+                    if (store.audioSyncMs != ms) { store.audioSyncMs = ms; web.send("sync", ms); model.tracks++ }
                 }
             }
         }
@@ -518,11 +520,16 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
         } + listOf(false, true).map { b ->
             Option(if (b) "Dark box behind text" else "Outline only", store.subtitleBox == b) { store.subtitleBox = b; web.sendStyle(store.subtitleSize, b); model.tracks++ }
         }
+        Page.SUBTITLE_DELAY -> if (pageSubs().isEmpty()) emptyList() else store.subtitleDelayMs(model.movie.id).let { now ->
+            SUBTITLE_DELAY.map { ms ->
+                Option(PlayerLogic.subtitleDelayLabel(ms), now == ms) { store.setSubtitleDelayMs(model.movie.id, ms); web.send("subDelay", ms); model.tracks++ }
+            }
+        }
         else -> emptyList()
     }
 
     override fun options(page: Page): List<Option> = web?.let { pageOptions(it, page) } ?: when (page) {
-        Page.MAIN, Page.SOURCE -> emptyList()
+        Page.MAIN, Page.SOURCE, Page.SUBTITLE_DELAY -> emptyList()
         Page.QUALITY -> {
             val all = tracks(C.TRACK_TYPE_VIDEO).sortedByDescending { (g, i) -> g.getTrackFormat(i).run { height * 100_000L + bitrate / 1000 } }
             fun label(t: Pair<Tracks.Group, Int>) = PlayerLogic.quality(t.first.getTrackFormat(t.second).width, t.first.getTrackFormat(t.second).height)
@@ -646,6 +653,8 @@ class PlayerActivity : ComponentActivity(), Controls, Player.Listener {
     companion object {
         private const val TAG = "Player"
         private val SPEEDS = listOf(.75f, 1f, 1.25f, 1.5f, 2f)
+        /** Quarter seconds near zero, then whole seconds: files made for another version of a film can be far off. */
+        private val SUBTITLE_DELAY = (-30_000..-6_000 step 1_000) + (-5_000..5_000 step 250) + (6_000..30_000 step 1_000)
         private val AUDIO_SYNC = (400 downTo -400 step 20).toList()
 
         fun intent(from: Context, movie: Movie, start: Double): Intent = Intent(from, PlayerActivity::class.java)

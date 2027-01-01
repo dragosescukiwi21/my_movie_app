@@ -17,18 +17,24 @@ import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.webkit.JavaScriptReplyProxy
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
+import androidx.webkit.WebViewOutcomeReceiver
+import androidx.webkit.WebViewStartUpConfig
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 /** Plays the film on the server's page. Third-party domains are allowed for now (guardrails removed temporarily). */
 @SuppressLint("SetJavaScriptEnabled", "ViewConstructor", "RequiresFeature")
 class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, maxWidth: Int, quality: Int, subtitleSize: Float, subtitleBox: Boolean, private val onState: (JSONObject) -> Unit, private val onProblem: (Source.Problem) -> Unit,
-              private val onProgress: (Double, Double, Long) -> Unit = { _, _, _ -> }, private val onSettings: (JSONObject) -> Unit = {}, private val movieId: Int = 0) : FrameLayout(context) {
+              private val onProgress: (Double, Double, Long) -> Unit = { _, _, _ -> }, private val onSettings: (JSONObject) -> Unit = {}, private val movieId: Int = 0, subtitleDelayMs: Int = 0) : FrameLayout(context) {
     private val web = WebView(context)
     private var page: JavaScriptReplyProxy? = null
     private var full: View? = null
@@ -41,6 +47,9 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     private var styleSize = subtitleSize
     private var styleBox = subtitleBox
     private var rate = 0f
+    private val blocked = AtomicInteger()
+    /** The page's latest track, quality and source lists. It sends them only when they change. */
+    private var lists = JSONObject()
     private val noVideo = Runnable { onProblem(Source.Problem("No video found on the page", "The page didn't report a video it can play.")) }
 
     init {
@@ -53,7 +62,9 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
         }
 
         web.webViewClient = object : WebViewClient() {
-            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): android.webkit.WebResourceResponse? {
+            override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? {
+                // An empty answer instead of an error, so the page carries on as usual.
+                if (PlayerLogic.isTracker(r.url.host)) { blocked.incrementAndGet(); return WebResourceResponse("text/javascript", "utf-8", ByteArrayInputStream(ByteArray(0))) }
                 val u = r.url.toString()
                 if (u.contains(".m3u8") || u.contains(".mpd") || u.contains(".mp4") || u.contains("manifest")) Log.i(TAG, "Media: $u")
                 return null
@@ -83,7 +94,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             }
             // Start and subtitle style travel with the script, so the frame that owns the video gets them without a round trip.
             val config = JSONObject().put("sync", syncMs / 1000.0).put("maxWidth", maxWidth).put("quality", quality).put("start", start)
-                .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox).put("id", movieId)
+                .put("subtitleSize", subtitleSize.toDouble()).put("subtitleBox", subtitleBox).put("subtitleDelay", subtitleDelayMs / 1000.0).put("id", movieId)
             WebViewCompat.addDocumentStartJavaScript(web, context.assets.open("film.js").bufferedReader().use { it.readText().trim() } + "($config)", origin)
             Log.i(TAG, "Page: $url")
             Log.i(TAG, "${Build.MODEL} (${Build.DEVICE}) Android ${Build.VERSION.SDK_INT}, WebView ${WebViewCompat.getCurrentWebViewPackage(context)?.versionName}, $config")
@@ -129,6 +140,9 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
         }
         if (m.has("ready")) return
         if (m.has("debug")) { Log.i(TAG, "JS: ${m.optString("debug")}"); return }
+        if (m.has("subs")) lists = JSONObject().also { for (k in LISTS) it.putOpt(k, m.opt(k)) }
+        else for (k in LISTS) m.putOpt(k, lists.opt(k))
+        m.put("blocked", blocked.get())
         val hadPage = page != null
         page = reply
         if (!hadPage) postStyle()
@@ -155,7 +169,7 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
             val screen = display?.mode
             val showing = m.optJSONArray("subs")?.let { a -> (0 until a.length()).map { a.getJSONObject(it) }.filter { it.optBoolean("on") }.joinToString { it.optString("label") } }.orEmpty()
             val sourceLabel = m.optJSONArray("srcs")?.optString(m.optInt("src", -1)).orEmpty().ifEmpty { settings.optString("source") }.ifEmpty { "auto" }
-            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms separateAudio=${m.optBoolean("separateAudio")} source=$sourceLabel showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
+            Log.i(TAG, "${m.optInt("w")}x${m.optInt("h")} fullscreen=${m.optBoolean("full")} ${m.optString("codec")} fps=${"%.1f".format(java.util.Locale.US, fps)} dropped=${since("dropped")}/${since("total")} picture-clock=${m.optInt("drift")}ms audio=${m.optString("audio").ifEmpty { "file" }} source=$sourceLabel showing=$showing ahead=${(m.optDouble("buf") - m.optDouble("pos")).toInt()}s " +
                 "free=${memory.availMem shr 20}/${memory.totalMem shr 20}MB${if (memory.lowMemory) " LOW" else ""} page=${web.width}x${web.height} screen=${screen?.physicalWidth}x${screen?.physicalHeight}@${screen?.refreshRate}")
             last = m
         }
@@ -197,11 +211,20 @@ class WebFilm(context: Context, val url: String, start: Double, syncMs: Int, max
     /** Subtitle size and box are CSS on the page's own cues, so they change without reloading the film. */
     fun sendStyle(size: Float, box: Boolean) { styleSize = size; styleBox = box; postStyle() }
     private fun postStyle() { page?.postMessage(JSONObject().put("cmd", "style").put("size", styleSize.toDouble()).put("box", styleBox).toString()) }
-    /** Where the page actually ended up, so a quality or sync change reloads the player, not the page that redirected to it. */
+    /** Where the page actually ended up, so a quality change reloads the player, not the page that redirected to it. */
     fun currentUrl() = web.url?.takeIf { it.startsWith("http") } ?: url
     fun pause() { send("pause"); web.onPause() }
     fun resume() = web.onResume()
     fun release() { removeCallbacks(noVideo); removeAllViews(); web.destroy() }
 
-    private companion object { const val TAG = "WebFilm" }
+    companion object {
+        private const val TAG = "WebFilm"
+        private val LISTS = listOf("subs", "levels", "srcs", "srcBad", "src")
+
+        /** Loads the web player's code in the background, so the first film opens sooner. Does nothing on screen. */
+        fun warmUp(context: Context) {
+            val config = WebViewStartUpConfig.Builder(Executors.newSingleThreadExecutor()).setShouldRunUiThreadStartUpTasks(false).build()
+            runCatching { WebViewCompat.startUpWebView(context.applicationContext, config, WebViewOutcomeReceiver { Log.i(TAG, "Web player warmed up") }) }
+        }
+    }
 }

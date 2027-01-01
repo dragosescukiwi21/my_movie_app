@@ -27,10 +27,13 @@ class Store(context: Context) {
         get() = prefs.getString("subtitleTrack", null)
         set(v) = prefs.edit { if (v == null) remove("subtitleTrack") else putString("subtitleTrack", v) }
 
-    /** Signed delay for separate web audio, in ms: positive plays sound earlier, negative later. 120 is the default measured on a Bravia VH21. */
+    /** Signed delay for the web player's sound, in ms: positive plays sound earlier, negative later. 120 is the default measured on a Bravia VH21. */
     var audioSyncMs: Int
         get() = Math.round(prefs.getInt("audioSyncMs", 120) / 20.0).toInt() * 20
         set(v) = prefs.edit { putInt("audioSyncMs", v) }
+    /** Signed subtitle delay for one film, in ms: positive shows the lines later. Each film's file is off by its own amount. */
+    fun subtitleDelayMs(id: Int) = library.getInt("subtitleDelay_$id", 0)
+    fun setSubtitleDelayMs(id: Int, ms: Int) = library.edit { if (ms == 0) remove("subtitleDelay_$id") else putInt("subtitleDelay_$id", ms) }
     /** Off by default: most TVs can't show 4K smoothly from a web page. */
     var web4k: Boolean
         get() = prefs.getBoolean("web4k", false)

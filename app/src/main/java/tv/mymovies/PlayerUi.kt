@@ -145,7 +145,7 @@ private fun Panel(m: PlayerModel, page: Page, modifier: Modifier) {
                 Item(name, m.item == m.tiles.size + i) { tint, on ->
                     when (i) {
                         0 -> Switch(m.subtitlesOn(), on)
-                        3 -> Switch(m.showStats, on)
+                        4 -> Switch(m.showStats, on)
                         else -> Label("›", 20, color = tint)
                     }
                 }

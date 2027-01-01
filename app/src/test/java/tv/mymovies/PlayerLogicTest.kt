@@ -1,6 +1,8 @@
 package tv.mymovies
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class PlayerLogicTest {
@@ -41,6 +43,17 @@ class PlayerLogicTest {
         assertEquals("Off", PlayerLogic.audioDelayLabel(0))
         assertEquals("120 ms earlier", PlayerLogic.audioDelayLabel(120))
         assertEquals("40 ms later", PlayerLogic.audioDelayLabel(-40))
+    }
+
+    @Test fun namesSubtitleDelayBothWays() {
+        assertEquals("Off", PlayerLogic.subtitleDelayLabel(0))
+        assertEquals("0.25 s later", PlayerLogic.subtitleDelayLabel(250))
+        assertEquals("10 s earlier", PlayerLogic.subtitleDelayLabel(-10_000))
+    }
+
+    @Test fun blocksTrackersButNotFilms() {
+        for (h in listOf("doubleclick.net", "www.google-analytics.com", "STATS.G.DOUBLECLICK.NET")) assertTrue(h, PlayerLogic.isTracker(h))
+        for (h in listOf(null, "", "localhost", "notdoubleclick.net", "google.com", "cdn.example.com", "image.tmdb.org")) assertFalse("$h", PlayerLogic.isTracker(h))
     }
 
     @Test fun skipGrowsWhileHeld() {
